@@ -1,0 +1,7 @@
+tests/.tmp/
+*.log
+*.bak
+*.tmp
+*.lnk
+Thumbs.db
+desktop.ini

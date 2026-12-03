@@ -1,0 +1,45 @@
+﻿<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <DrawingImage x:Key="SenderIcon">
+    <DrawingImage.Drawing>
+      <DrawingGroup>
+        <GeometryDrawing Brush="#111827" Geometry="M 32,5 L 96,5 Q 123,5 123,32 L 123,96 Q 123,123 96,123 L 32,123 Q 5,123 5,96 L 5,32 Q 5,5 32,5 Z">
+          <GeometryDrawing.Pen><Pen Brush="#30394F" Thickness="1.5"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#B7A0FF" Geometry="M 28,31 Q 25,26 30,21 Q 36,16 43,22 L 47,25 L 32,36 Z M 76,25 L 80,22 Q 87,16 93,21 Q 98,26 95,31 L 91,36 Z"/>
+        <GeometryDrawing Brush="#D4C8FF" Geometry="M 57,17 L 65,17 Q 67,17 67,19 L 67,22 L 55,22 L 55,19 Q 55,17 57,17 Z"/>
+        <GeometryDrawing Geometry="M 39,97 L 34,104 M 82,97 L 86,103">
+          <GeometryDrawing.Pen><Pen Brush="#9C8ABF" Thickness="5" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#192137">
+          <GeometryDrawing.Geometry><EllipseGeometry Center="61,64" RadiusX="36" RadiusY="36"/></GeometryDrawing.Geometry>
+          <GeometryDrawing.Pen><Pen Brush="#343B57" Thickness="5"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M 91,44 A 36,36 0 1 0 65,100">
+          <GeometryDrawing.Pen>
+            <Pen Thickness="5.5" StartLineCap="Round" EndLineCap="Round">
+              <Pen.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#D0B7FF" Offset="0"/><GradientStop Color="#8E9BFF" Offset="1"/></LinearGradientBrush></Pen.Brush>
+            </Pen>
+          </GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Geometry="M 61,34 L 61,38 M 31,64 L 35,64 M 60,91 L 60,94">
+          <GeometryDrawing.Pen><Pen Brush="#A2A9CF" Thickness="2" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#242C48" Geometry="M 41,47 L 59,47 C 59,54 56,58 52,63 C 56,68 59,73 59,80 L 41,80 C 41,73 44,68 48,63 C 44,58 41,54 41,47 Z">
+          <GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" LineJoin="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <GeometryDrawing Brush="#B8A4F7" Geometry="M 45,51 L 55,51 L 50,58 Z"/>
+        <GeometryDrawing Brush="#9DE4D7" Geometry="M 44,76 L 56,76 L 50,67 Z"/>
+        <GeometryDrawing Geometry="M 40,46 L 60,46 M 40,81 L 60,81">
+          <GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+        <ImageDrawing Rect="65,48,26,26"/>
+        <GeometryDrawing Brush="#101827" Geometry="M 76,83 L 111,67 Q 114,66 113,70 L 101,107 Q 100,111 97,108 L 89,98 L 79,95 Q 75,94 78,91 L 84,87 Z"/>
+        <GeometryDrawing Brush="#93E5D0" Geometry="M 80,84 L 109,71 L 98,105 L 90,95 L 82,92 L 91,84 L 100,78 L 93,90 L 90,95 L 89,89 Z"/>
+        <GeometryDrawing Geometry="M 80,101 L 74,106 M 75,96 L 69,101">
+          <GeometryDrawing.Pen><Pen Brush="#93E5D0" Thickness="2.7" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
+      </DrawingGroup>
+    </DrawingImage.Drawing>
+  </DrawingImage>
+</ResourceDictionary>

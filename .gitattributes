@@ -1,0 +1,8 @@
+*.cmd -text whitespace=cr-at-eol
+*.ps1 text eol=crlf
+*.xaml text eol=lf
+*.md text eol=lf
+*.png binary
+*.ico binary
+.gitattributes text eol=lf
+.gitignore text eol=lf
