@@ -23,7 +23,9 @@ function Assert-Throws([scriptblock]$Action, [string]$Name) {
     Assert-Equal $threw $true $Name
 }
 function Assert-Target([string]$Day, [string]$Time, [datetime]$Now, [string]$Expected, [bool]$NeedsTomorrow, [string]$Name) {
-    $result = Resolve-Target -DayText $Day -TimeText $Time -Now $Now
+    $quota = [pscustomobject]@{ ResetAt = $Now.AddMinutes(304); Label = 'Test quota' }
+    $defaults = Get-DefaultSchedule $Now $quota
+    $result = Resolve-Target -DayText $Day -TimeText $Time -Now $Now -Defaults $defaults
     Assert-Equal ($result.Target.ToString('yyyy-MM-dd HH:mm:ss')) $Expected ($Name + ' date')
     Assert-Equal $result.NeedsTomorrow $NeedsTomorrow ($Name + ' confirmation')
 }
@@ -33,7 +35,7 @@ Assert-Target '4' '04:00' $now '2026-12-04 04:00:00' $false 'Tomorrow explicit'
 Assert-Target '04' '4:00' $now '2026-12-04 04:00:00' $false 'Single digit hour'
 Assert-Target ' 4 ' ' 04:00 ' $now '2026-12-04 04:00:00' $false 'Trim whitespace'
 Assert-Target '4' ('04' + [char]0xff1a + '00') $now '2026-12-04 04:00:00' $false 'Fullwidth colon'
-Assert-Target '' '' $now '2026-12-03 13:10:00' $false 'Defaults are five hours five minutes later'
+Assert-Target '' '' $now '2026-12-03 13:10:00' $false 'Defaults use quota reset plus buffer'
 Assert-Target '3' '23:59' $now '2026-12-03 23:59:00' $false 'Today future'
 Assert-Target '3' '04:00' $now '2026-12-04 04:00:00' $true 'Today past'
 Assert-Target '' '' ([datetime]'2026-12-03T02:00:00') '2026-12-03 07:05:00' $false 'Defaults before four'
@@ -51,9 +53,9 @@ foreach ($time in @('24:00', '04:60', '-1:00', '04:0', '0400', '04:00:01', 'morn
     Assert-Throws { Resolve-Target '4' $time $now } ("Reject time $time")
 }
 
-$defaults = Get-DefaultSchedule ([datetime]'2026-12-31T23:00:37')
+$defaults = Get-DefaultSchedule ([datetime]'2026-12-31T23:00:37') ([pscustomobject]@{ ResetAt = [datetime]'2027-01-01T04:04:00'; Label = 'Test quota' })
 Assert-Equal $defaults.DayText '31' 'Displayed day remains today across year boundary'
-Assert-Equal $defaults.TimeText '04:05' 'Time is now plus five hours five minutes'
+Assert-Equal $defaults.TimeText '04:05' 'Time is quota reset plus one minute'
 Assert-Equal ($defaults.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 04:05:00' 'Default target includes future year'
 $afterMidnight = Resolve-Target '31' '04:05' ([datetime]'2027-01-01T00:01:00') $defaults
 Assert-Equal ($afterMidnight.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 04:05:00' 'Open window crosses midnight without moving the plan'

@@ -30,13 +30,125 @@ function Read-Input([string]$Prompt) {
     if ($answer.Trim() -match '^(q|quit)$') { throw [OperationCanceledException]::new('任务已取消。') }
     return $answer.Trim()
 }
-function Get-DefaultSchedule([datetime]$Now) {
-    $future = $Now.AddHours(5).AddMinutes(5)
-    $target = [datetime]::new($future.Year, $future.Month, $future.Day, $future.Hour, $future.Minute, 0)
+function ConvertFrom-QuotaCountdown([string]$Text) {
+    $value = $Text.Trim()
+    if ($value -notmatch '(?i)^(?:resets?\s+(?:in|now)\b|.*重置)') { return $null }
+    if ($value -match '(?i)^resets?\s+now$|^(?:现在|立即)重置$') { return 0 }
+    $tokens = [regex]::Matches($value, '(?i)(?<n>[0-9]+)\s*(?<u>days?|d|天|hours?|hrs?|h|小时|minutes?|mins?|m|分钟|分|seconds?|secs?|s|秒)(?![a-z])')
+    if ($tokens.Count -eq 0) { return $null }
+    $seconds = 0.0
+    foreach ($token in $tokens) {
+        $number = [double]$token.Groups['n'].Value
+        $unit = $token.Groups['u'].Value
+        if ($unit -match '(?i)^(d|天)') { $seconds += $number * 86400 }
+        elseif ($unit -match '(?i)^(h|小时)') { $seconds += $number * 3600 }
+        elseif ($unit -match '(?i)^(m|分)') { $seconds += $number * 60 }
+        else { $seconds += $number }
+    }
+    $rest = [regex]::Replace($value, '(?i)([0-9]+)\s*(days?|d|天|hours?|hrs?|h|小时|minutes?|mins?|m|分钟|分|seconds?|secs?|s|秒)(?![a-z])', '')
+    $rest = $rest -replace '(?i)^resets?\s+in\s*|将在|距离|还有|剩余|还需|重置|之后|以后|后|[，、,\s]',''
+    if ($rest -or $seconds -gt 366 * 86400) { return $null }
+    return [int][math]::Ceiling($seconds / 60)
+}
+function Select-QuotaRows([object[]]$Rows) {
+    $blocked = @($Rows | Where-Object Exhausted)
+    if ($blocked.Count -gt 0) { return $blocked }
+    return $Rows | Where-Object Label -eq '5 小时额度'
+}
+function Get-CodexQuota {
+    $opened = $false
+    $cursorSaved = $false
+    $windowElement = $null
+    try {
+        Initialize-Automation
+        if ([CodexSendNative]::Locked()) { return $null }
+        $window = Get-CodexWindow
+        if (-not $window -or -not (Focus-Codex $window.MainWindowHandle)) { return $null }
+        $ae = [System.Windows.Automation.AutomationElement]
+        $scope = [System.Windows.Automation.TreeScope]::Descendants
+        $windowElement = $ae::FromHandle($window.MainWindowHandle)
+        $buttonType = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        $button = @($windowElement.FindAll($scope, $buttonType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') -and -not $_.Current.IsOffscreen }) | Select-Object -First 1
+        if (-not $button) { return $null }
+        $menuType = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
+        $findMenu = {
+            @($windowElement.FindAll($scope, $menuType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') -and -not $_.Current.IsOffscreen }) | Select-Object -First 1
+        }
+        $menu = & $findMenu
+        if (-not $menu) {
+            $button.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+            $opened = $true
+            for ($wait = 0; $wait -lt 15; $wait++) {
+                Start-Sleep -Milliseconds 100
+                $menu = & $findMenu
+                if ($menu) { break }
+            }
+        }
+        if (-not $menu) { return $null }
+        $rows = @()
+        foreach ($element in $menu.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)) {
+            $name = $element.Current.Name
+            if ($element.Current.ControlType -ne [System.Windows.Automation.ControlType]::MenuItem) { continue }
+            $label = if ($name -match '(?i)^5[- ]hour limit|^5\s*小时|^五小时') { '5 小时额度' }
+                     elseif ($name -match '(?i)^weekly limit|^每周|^周额度|^周限额') { '周额度' }
+                     else { continue }
+            if ($name -notmatch '([0-9]+(?:\.[0-9]+)?)\s*%') { continue }
+            $percent = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
+            if ($percent -lt 0 -or $percent -gt 100) { continue }
+            if ($name -match '(?i)left|remaining|剩余|可用') { $exhausted = ($percent -eq 0) }
+            elseif ($name -match '(?i)used|已用|已使用') { $exhausted = ($percent -eq 100) }
+            else { continue }
+            $rows += [pscustomobject]@{ Element = $element; Label = $label; Exhausted = $exhausted }
+        }
+        $selected = @(Select-QuotaRows $rows)
+        if ($selected.Count -eq 0) { return $null }
+        $cursor = [CodexSendNative+Point]::new()
+        $cursorSaved = [CodexSendNative]::GetPhysicalCursorPos([ref]$cursor)
+        if (-not $cursorSaved) { return $null }
+        $resets = @()
+        $tipCondition = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::ToolTip)
+        foreach ($row in $selected) {
+            if ([CodexSendNative]::GetForegroundWindow() -ne $window.MainWindowHandle) { return $null }
+            $rectangle = $row.Element.Current.BoundingRectangle
+            if ($rectangle.Width -le 0 -or $rectangle.Height -le 0) { return $null }
+            [void][CodexSendNative]::SetPhysicalCursorPos([int]($rectangle.X + $rectangle.Width / 2), [int]($rectangle.Y + $rectangle.Height / 2))
+            Start-Sleep -Milliseconds 650
+            $minutes = $null
+            for ($wait = 0; $wait -lt 8; $wait++) {
+                $tips = @($windowElement.FindAll($scope, $tipCondition) | Where-Object { -not $_.Current.IsOffscreen })
+                if ($tips.Count -eq 1) { $minutes = ConvertFrom-QuotaCountdown $tips[0].Current.Name }
+                if ($null -ne $minutes) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            if ($null -eq $minutes) { return $null }
+            $resets += [pscustomobject]@{ ResetAt = (Get-Date).AddMinutes($minutes); Label = $row.Label }
+        }
+        return $resets | Sort-Object ResetAt -Descending | Select-Object -First 1
+    } catch { return $null }
+    finally {
+        if ($cursorSaved) { [void][CodexSendNative]::SetPhysicalCursorPos($cursor.X, $cursor.Y) }
+        if ($opened -and $windowElement) {
+            try {
+                $freshButton = @($windowElement.FindAll($scope, $buttonType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') }) | Select-Object -First 1
+                $freshButton.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+            } catch { }
+        }
+    }
+}
+function Get-DefaultSchedule([datetime]$Now, $Quota = $null) {
+    $target = $null
+    $message = '未读到额度倒计时，请手动填写时间。'
+    if ($null -ne $Quota -and $null -ne $Quota.ResetAt) {
+        $after = ([datetime]$Quota.ResetAt).AddMinutes(1)
+        $rounded = [datetime]::new($after.Year, $after.Month, $after.Day, $after.Hour, $after.Minute, 0)
+        if ($after -gt $rounded) { $rounded = $rounded.AddMinutes(1) }
+        if ($rounded -gt $Now) { $target = $rounded; $message = $Quota.Label + '刷新后 1 分钟（按分钟向上取整）' }
+    }
     return [pscustomobject]@{
         DayText = [string]$Now.Day
-        TimeText = $target.ToString('HH:mm')
+        TimeText = $(if ($null -ne $target) { $target.ToString('HH:mm') } else { '' })
         Target = $target
+        Message = $message
     }
 }
 function Resolve-Target([string]$DayText, [string]$TimeText, [datetime]$Now, $Defaults = $null) {
@@ -45,6 +157,7 @@ function Resolve-Target([string]$DayText, [string]$TimeText, [datetime]$Now, $De
     $timeValue = $TimeText.Trim().Replace('：', ':')
     if (-not $dayValue) { $dayValue = $Defaults.DayText }
     if (-not $timeValue) { $timeValue = $Defaults.TimeText }
+    if (-not $timeValue) { throw '未读到额度倒计时，请手动填写时间，例如 14:30。' }
     if ($dayValue -notmatch '^[0-9]{1,2}$') { throw '日只接受 1 到 31 的整数。' }
     $dayNumber = [int]$dayValue
     if ($dayNumber -lt 1 -or $dayNumber -gt 31) { throw '日只接受 1 到 31 的整数。' }
@@ -52,7 +165,7 @@ function Resolve-Target([string]$DayText, [string]$TimeText, [datetime]$Now, $De
     $hourNumber = [int]$Matches[1]
     $minuteNumber = [int]$Matches[2]
     if ($hourNumber -gt 23 -or $minuteNumber -gt 59) { throw '小时范围 0–23，分钟范围 00–59。' }
-    if ($dayNumber -eq [int]$Defaults.DayText -and ('{0:00}:{1:00}' -f $hourNumber, $minuteNumber) -eq $Defaults.TimeText) {
+    if ($null -ne $Defaults.Target -and $dayNumber -eq [int]$Defaults.DayText -and ('{0:00}:{1:00}' -f $hourNumber, $minuteNumber) -eq $Defaults.TimeText) {
         if ($Defaults.Target -le $Now) { throw '默认目标时间已过，请修改时间或重新打开窗口。' }
         return [pscustomobject]@{ Target = $Defaults.Target; NeedsTomorrow = $false }
     }
@@ -88,6 +201,9 @@ function Initialize-Automation {
 using System;
 using System.Runtime.InteropServices;
 public static class CodexSendNative {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
+    [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -219,6 +335,13 @@ function Invoke-Send {
             continue
         }
         $handle = $window.MainWindowHandle
+        if ([CodexSendNative]::IsIconic($handle)) {
+            if (-not (Focus-Codex $handle)) {
+                Write-Host '   未能恢复并前置最小化的 Codex，本轮未发送。' -ForegroundColor Yellow
+                Log ('第 ' + $round + ' 轮：最小化恢复失败')
+                continue
+            }
+        }
         try { $state = Get-SendState @(Read-UI $handle) }
         catch { $state = [pscustomobject]@{ State = 'Unreadable' } }
         if ($state.State -eq 'Empty') { return [pscustomobject]@{ Code = 0; Message = '没有待发送草稿，本次未发送。' } }
@@ -300,8 +423,9 @@ try {
     try { $ownsMutex = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (-not $ownsMutex) { throw '已有一个自动发送窗口正在运行。请先取消原任务，再重新设置。' }
     try { $Host.UI.RawUI.WindowTitle = 'Codex 自动发送 · 设置时间' } catch { }
+    $quota = if ($env:CX_DRYRUN -ne '1') { Get-CodexQuota } else { $null }
     $now = Get-Date
-    $defaults = Get-DefaultSchedule $now
+    $defaults = Get-DefaultSchedule $now $quota
     $week = @('星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六')[[int]$now.DayOfWeek]
     Write-Host ''
     Write-Host ('   ' + ('═' * 66)) -ForegroundColor Cyan
@@ -323,7 +447,7 @@ try {
         Write-Host '   只输入数字，例如 4；直接回车 = 今天。' -ForegroundColor DarkGray
         $dayText = Read-Input '   >> 日'
         Step 2 '输入【时:分】'
-        Write-Host ('   例如 04:00；直接回车 = ' + $defaults.TimeText + '（当前时间后 5 小时 5 分钟）。') -ForegroundColor DarkGray
+        Write-Host ('   例如 14:30；' + $defaults.Message) -ForegroundColor DarkGray
         $timeText = Read-Input '   >> 时:分'
         try { $schedule = Resolve-Target $dayText $timeText (Get-Date) $defaults }
         catch { Write-Host ('   [!] ' + $_.Exception.Message) -ForegroundColor Yellow; continue }

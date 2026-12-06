@@ -9,6 +9,8 @@ using System;
 public static class CodexSendNative {
     public static bool IsLocked = false;
     public static bool Zoomed = true;
+    public static bool Minimized = false;
+    public static bool IsIconic(IntPtr handle) { return Minimized; }
     public static IntPtr Foreground = new IntPtr(123);
     public static bool Locked() { return IsLocked; }
     public static bool IsZoomed(IntPtr handle) { return Zoomed; }
@@ -60,6 +62,7 @@ function Reset-Scenario([object[]]$Snapshots) {
     $script:clock = [datetime]'2026-12-03T04:00:00'
     [CodexSendNative]::IsLocked = $false
     [CodexSendNative]::Zoomed = $true
+    [CodexSendNative]::Minimized = $false
     [CodexSendNative]::Foreground = [IntPtr]123
 }
 function Get-CodexWindow {
@@ -69,9 +72,11 @@ function Get-CodexWindow {
 }
 function Focus-Codex($Handle) {
     $script:focusCalls++
+    if ($script:focusWorks) { [CodexSendNative]::Minimized = $false }
     return $script:focusWorks
 }
 function Read-UI($Handle) {
+    if ([CodexSendNative]::Minimized) { throw 'UI read happened before window restoration.' }
     $index = [Math]::Min($script:readCalls, $script:snapshots.Count - 1)
     $script:readCalls++
     return $script:snapshots[$index]
@@ -173,5 +178,22 @@ Assert-Equal $script:invocations 1 'Unconfirmed send cannot resend'
 Assert-Equal $script:windowCalls 1 'Unconfirmed send does not start second round'
 Assert-Equal $script:sleepSeconds.Count 0 'Unconfirmed send has no six-second retry'
 Assert-Equal $script:sleepMilliseconds.Count 15 'Unconfirmed send observes state for six seconds'
+
+Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
+[CodexSendNative]::Minimized = $true
+$result = Invoke-Send
+Assert-Equal $result.Code 0 'Minimized sender restores before reading'
+Assert-Equal ([CodexSendNative]::Minimized) $false 'Window restored'
+Assert-Equal $script:focusCalls 2 'Restore and final foreground checks run'
+Assert-Equal $script:invocations 1 'Restored window sends only once'
+
+Reset-Scenario @((New-Snapshot))
+[CodexSendNative]::Minimized = $true
+$script:focusWorks = $false
+$result = Invoke-Send
+Assert-Equal $result.Code 2 'Failed restore stops after retry'
+Assert-Equal $script:readCalls 0 'No UI read while minimized'
+Assert-Equal $script:invocations 0 'Failed restore never sends'
+Assert-Equal ($script:sleepSeconds -join ',') '6' 'Restore retry waits six seconds once'
 
 [Console]::WriteLine(('PASS: {0} orchestration checks; all UI, time and sends were faked.' -f $script:checks))

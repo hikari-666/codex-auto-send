@@ -61,7 +61,7 @@ $result = Complete-Launcher (Start-Launcher $LauncherPath) $valid
 Check-Preview $result 'Numeric date'
 
 $result = Complete-Launcher (Start-Launcher $LauncherPath) ([Environment]::NewLine * 3)
-Check-Preview $result 'Blank defaults'
+Assert-True ($result.Code -eq 0 -and $result.Output.Contains('未读到额度倒计时') -and -not $result.Output.Contains('[DRYRUN]')) 'Missing quota does not invent a default or arm a timer'
 
 $invalidDay = '99' + [Environment]::NewLine + '04:00' + [Environment]::NewLine + $valid
 $result = Complete-Launcher (Start-Launcher $LauncherPath) $invalidDay

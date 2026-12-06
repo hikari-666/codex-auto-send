@@ -78,7 +78,7 @@
         <StackPanel Grid.Column="2">
           <TextBlock Text="时间 · 时:分" Foreground="#B7C2D7" Margin="0,0,0,8"/>
           <TextBox x:Name="TimeBox" Height="56" MaxLength="5" AutomationProperties.Name="时:分"/>
-          <TextBlock Text="默认当前时间后 5 小时 5 分钟" Foreground="#8695AF" FontSize="11" Margin="0,7,0,0"/>
+          <TextBlock x:Name="TimeHint" Text="读取额度刷新时间后加 1 分钟" Foreground="#8695AF" FontSize="11" Margin="0,7,0,0"/>
         </StackPanel>
       </Grid>
       <Border Grid.Row="3" Background="#1B2231" CornerRadius="10" Padding="15,12" Margin="0,20,0,0">
@@ -130,16 +130,18 @@
     $window.FindName('AppIcon').Source = $senderIcon
     $window.Icon = $senderIcon
     $ui = @{}
-    foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
+    foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
         $ui[$name] = $window.FindName($name)
     }
+    $quota = Get-CodexQuota
     $today = Get-Date
-    $defaults = Get-DefaultSchedule $today
+    $defaults = Get-DefaultSchedule $today $quota
     $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
     $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
     $ui.DayBox.Text = $defaults.DayText
     $ui.TimeBox.Text = $defaults.TimeText
-    $ui.TargetText.Text = '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+    $ui.TimeHint.Text = $defaults.Message
+    $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
 
     if ($PreviewPath) {
         $surface = $window.Content
@@ -209,6 +211,22 @@ try {
 
     $ui.StartButton.Add_Click({
         if ($state.Phase -eq 'Done') { $window.Close(); return }
+        if ($state.Phase -eq 'Waiting') {
+            $state.Phase = 'Idle'
+            $state.Target = $null
+            $ui.DayBox.IsEnabled = $true
+            $ui.TimeBox.IsEnabled = $true
+            $ui.StartButton.Content = '开始倒计时'
+            $ui.Progress.Value = 0
+            $ui.Countdown.Text = '00:00:00'
+            $ui.StatusTitle.Text = '重新填写时间'
+            $ui.TargetText.Text = '原计划已撤销，请修改后重新开始。'
+            $ui.StatusDetail.Text = '输入值已保留；未重新开始前不会发送。'
+            $ui.ErrorText.Text = ' '
+            & $state.WriteLog '原倒计时已撤销，返回填写。'
+            $ui.TimeBox.Focus() | Out-Null
+            return
+        }
         if ($state.Phase -ne 'Idle') { return }
         $ui.ErrorText.Text = ' '
         try {
@@ -225,8 +243,8 @@ try {
             $state.Phase = 'Waiting'
             $ui.DayBox.IsEnabled = $false
             $ui.TimeBox.IsEnabled = $false
-            $ui.StartButton.IsEnabled = $false
-            $ui.StartButton.Content = '倒计时中…'
+            $ui.StartButton.IsEnabled = $true
+            $ui.StartButton.Content = '重新填写'
             $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
             $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
             $ui.StatusDetail.Text = '请保持 Codex 打开、电脑唤醒且屏幕解锁。'
@@ -263,6 +281,7 @@ try {
                     }
                     $state.Phase = 'Running'
                     $ui.CancelButton.IsEnabled = $false
+                    $ui.StartButton.IsEnabled = $false
                     $ui.StartButton.Content = '正在确认…'
                     $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
                     $ui.Countdown.Text = ''
