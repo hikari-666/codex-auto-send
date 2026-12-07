@@ -31,11 +31,19 @@ The installer uses Windows components already on the computer. It copies the app
 ## Use
 
 1. Open Codex and prepare the draft you want to send. Leave a nonempty draft in **only one chat**.
-2. Open the desktop shortcut. The date defaults to today. The time comes from the Codex **Usage reset countdown plus 1 minute**, rounded up to a whole minute.
+2. Open the desktop shortcut. The window appears first, then **loads the quota reset in the background**. The date defaults to today; the time defaults to **the reset plus 1 minute**, rounded up to a whole minute.
 3. Check the full target date and time, then click **开始倒计时** (“Start countdown”).
 4. Keep Codex open and the computer **awake and unlocked** until the task finishes.
 
-The five-hour window is normally used. If the weekly window is exhausted, its reset is used; if several windows are exhausted, the latest reset is used. Reading briefly brings Codex forward, opens Usage and hovers the quota row, then restores the cursor and closes the menu it opened. If the countdown cannot be read, the time stays blank with a request to enter it manually; no fixed delay is substituted.
+### Quota selection
+
+- **Use the five-hour reset by default.**
+- **Use the weekly reset only when the weekly allowance has zero remaining.** If both windows are exhausted, still use the weekly reset, not whichever reset is later.
+- Identify windows by their reported duration: **300 minutes** for five hours and **10080 minutes** for the weekly limit. Never infer their identity from menu order or primary/secondary position.
+
+The reader uses the installed Codex app's bundled CLI and its [official read-only quota API](https://developers.openai.com/codex/app-server), with the existing sign-in. **It does not restore or foreground Codex, open Usage, or move the pointer.** Codex may remain minimized; it is restored, maximized and brought forward only when the scheduled send actually begins.
+
+You can type while loading; the result will not overwrite manual edits. The start button becomes available when the read finishes. If the interface is unavailable, signed out or timed out, the time remains blank for manual entry. There is no menu fallback or invented fixed delay.
 
 Default targets that cross midnight, a month boundary, or New Year retain the correct future date. You can edit the day and time before starting. A manually selected time earlier today asks whether to use tomorrow.
 
@@ -60,9 +68,10 @@ A locked or sleeping computer cannot perform the scheduled UI action. If the com
 | --- | --- |
 | Windows | Windows 11 24H2 x64, build <code>26100.2605</code> |
 | Windows PowerShell | <code>5.1.26100.2161</code> |
-| Codex Windows package | <code>26.1201.5006.0</code> (new features) |
+| Codex Windows package | <code>26.1201.5006.0</code> |
+| Bundled Codex CLI | <code>0.174.0-alpha.17</code> (read-only quota API) |
 
-Other Windows and Codex versions have not been verified. The current UI recognition uses Codex editor containers named <code>ComposerLayoutBody-*</code> and <code>ProseMirror</code>. A Codex UI change may require updating these selectors; an unrecognized or ambiguous editor stops the action.
+Background reading requires an installed, signed-in Codex app whose bundled CLI supports <code>account/rateLimits/read</code>. No separate CLI installation or API key is needed. Other Windows and Codex versions have not been verified. The current send UI recognition uses Codex editor containers named <code>ComposerLayoutBody-*</code> and <code>ProseMirror</code>. A Codex UI change may require updating these selectors; an unrecognized or ambiguous editor stops the action.
 
 The original installed version, with package <code>26.1120.6357.0</code>, was confirmed by a real send in the owner's environment. Repository packaging checks use isolated installs, mocks and idle-window startup checks; they do not send chat drafts.
 
@@ -89,7 +98,7 @@ Get-ChildItem .\tests\test-*.ps1 | ForEach-Object {
 }
 ~~~
 
-Checks cover quota parsing, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short and ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button.
+Checks cover exact five-hour/weekly selection, structured quota responses, BOM-free UTF-8 pipe framing, asynchronous loading and preserving manual edits, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short and ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button. Protocol tests use a local synthetic CLI, without accessing a real account or sending drafts.
 
 For a live minimized-window check with Codex open, run <code>powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-minimized-window.ps1 -Live</code>. It briefly minimizes and restores Codex, substitutes a synthetic empty editor, and sends nothing. The default test list skips this desktop-changing check.
 
@@ -102,8 +111,8 @@ OpenAI products and other third-party components retain their own licenses and t
 ## Privacy
 
 - The repository does not include local credentials, passwords, chat history, real task UUIDs, runtime logs, databases, or personal configuration.
-- The program needs no API key and generates no random credentials. It does not read or save account passwords or Cookies, or copy Codex configuration.
-- At runtime, it reads the current draft and Usage panel information into memory to locate the target editor and quota reset. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
+- The program needs no API key and generates no random credentials. Adapter code does not directly read, copy or save account credentials, passwords, Cookies or Codex configuration. The official CLI uses the existing Codex sign-in locally to query quotas.
+- Background quota lookup uses only window duration, usage percentage and reset time; it does not read chats. The current draft is read into memory only when locating the editor at send time. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
 - Double-click installation makes no network requests and does not automatically send a message. The local status log, <code>%TEMP%\codex-send.log</code>, records times, status and character counts, not draft text.
 
 ## License

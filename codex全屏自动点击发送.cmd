@@ -38,111 +38,116 @@ function Read-Input([string]$Prompt) {
     if ($answer.Trim() -match '^(q|quit)$') { throw [OperationCanceledException]::new('任务已取消。') }
     return $answer.Trim()
 }
-function ConvertFrom-QuotaCountdown([string]$Text) {
-    $value = $Text.Trim()
-    if ($value -notmatch '(?i)^(?:resets?\s+(?:in|now)\b|.*重置)') { return $null }
-    if ($value -match '(?i)^resets?\s+now$|^(?:现在|立即)重置$') { return 0 }
-    $tokens = [regex]::Matches($value, '(?i)(?<n>[0-9]+)\s*(?<u>days?|d|天|hours?|hrs?|h|小时|minutes?|mins?|m|分钟|分|seconds?|secs?|s|秒)(?![a-z])')
-    if ($tokens.Count -eq 0) { return $null }
-    $seconds = 0.0
-    foreach ($token in $tokens) {
-        $number = [double]$token.Groups['n'].Value
-        $unit = $token.Groups['u'].Value
-        if ($unit -match '(?i)^(d|天)') { $seconds += $number * 86400 }
-        elseif ($unit -match '(?i)^(h|小时)') { $seconds += $number * 3600 }
-        elseif ($unit -match '(?i)^(m|分)') { $seconds += $number * 60 }
-        else { $seconds += $number }
+
+function Get-CodexCliPath {
+    foreach ($process in @(Get-Process ChatGPT -ErrorAction SilentlyContinue)) {
+        try {
+            if ($process.Path -notmatch '[\\/]OpenAI\.Codex_[^\\/]+[\\/]app[\\/]ChatGPT\.exe$') { continue }
+            $candidate = Join-Path (Split-Path $process.Path -Parent) 'resources\codex.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        } catch { }
     }
-    $rest = [regex]::Replace($value, '(?i)([0-9]+)\s*(days?|d|天|hours?|hrs?|h|小时|minutes?|mins?|m|分钟|分|seconds?|secs?|s|秒)(?![a-z])', '')
-    $rest = $rest -replace '(?i)^resets?\s+in\s*|将在|距离|还有|剩余|还需|重置|之后|以后|后|[，、,\s]',''
-    if ($rest -or $seconds -gt 366 * 86400) { return $null }
-    return [int][math]::Ceiling($seconds / 60)
+    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+        foreach ($package in @(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue)) {
+            $candidate = Join-Path $package.InstallLocation 'app\resources\codex.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+        }
+    }
+    return $null
 }
-function Select-QuotaRows([object[]]$Rows) {
-    $blocked = @($Rows | Where-Object Exhausted)
-    if ($blocked.Count -gt 0) { return $blocked }
-    return $Rows | Where-Object Label -eq '5 小时额度'
+function Read-QuotaRpcResult($Reader, [int]$Id, [Diagnostics.Stopwatch]$Clock) {
+    $pending = $null
+    while ($Clock.ElapsedMilliseconds -lt 10000) {
+        if ($null -eq $pending) { $pending = $Reader.ReadLineAsync() }
+        if (-not $pending.Wait(100)) { continue }
+        $line = $pending.GetAwaiter().GetResult()
+        $pending = $null
+        if ($null -eq $line) { throw '额度接口已关闭。' }
+        try { $message = $line | ConvertFrom-Json } catch { continue }
+        if ($message.id -ne $Id) { continue }
+        if ($null -ne $message.error) { throw '额度接口返回错误。' }
+        return $message.result
+    }
+    throw '后台读取额度超时。'
+}
+function Read-CodexRateLimits([string]$Executable) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Executable
+    $info.Arguments = 'app-server --stdio'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $info.WorkingDirectory = [IO.Path]::GetTempPath()
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        # .NET Framework inherits the console's stdin encoding, including its BOM.
+        # The CMD uses UTF-8; JSON-RPC must start with JSON, not a UTF-8 preamble.
+        $inputEncoding = [Console]::InputEncoding
+        try {
+            [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+            $started = $process.Start()
+        } finally { [Console]::InputEncoding = $inputEncoding }
+        $errorDrain = $process.StandardError.ReadToEndAsync()
+        $initialize = @{ id = 1; method = 'initialize'; params = @{ clientInfo = @{ name = 'codex_auto_send'; version = '1.0' }; capabilities = @{ experimentalApi = $false } } }
+        $process.StandardInput.WriteLine(($initialize | ConvertTo-Json -Compress -Depth 5))
+        [void](Read-QuotaRpcResult $process.StandardOutput 1 $clock)
+        $process.StandardInput.WriteLine('{"method":"initialized"}')
+        $process.StandardInput.WriteLine('{"id":2,"method":"account/rateLimits/read","params":{}}')
+        return Read-QuotaRpcResult $process.StandardOutput 2 $clock
+    } finally {
+        if ($started) {
+            try { $process.StandardInput.Close() } catch { }
+            if (-not $process.WaitForExit(500)) { $process.Kill(); [void]$process.WaitForExit(2000) }
+        }
+        $process.Dispose()
+    }
+}
+function Select-QuotaWindow($Result) {
+    if ($null -eq $Result) { return $null }
+    $bucket = $null
+    if ($null -ne $Result.rateLimitsByLimitId -and $null -ne $Result.rateLimitsByLimitId.PSObject.Properties['codex']) {
+        $bucket = $Result.rateLimitsByLimitId.codex
+    } elseif ($null -ne $Result.rateLimits -and $Result.rateLimits.limitId -in @($null, '', 'codex')) {
+        $bucket = $Result.rateLimits
+    }
+    if ($null -eq $bucket) { return $null }
+    $windows = @($bucket.primary, $bucket.secondary) | Where-Object { $null -ne $_ -and $_.windowDurationMins -is [ValueType] -and $_.windowDurationMins -isnot [bool] }
+    $fiveHour = @($windows | Where-Object { $_.windowDurationMins -eq 300 })
+    $weekly = @($windows | Where-Object { $_.windowDurationMins -eq 10080 })
+    if ($fiveHour.Count -gt 1 -or $weekly.Count -gt 1) { return $null }
+    $selected = $null
+    $label = '5 小时额度'
+    if ($weekly.Count -eq 1) {
+        if ($null -eq $weekly[0].usedPercent -or $weekly[0].usedPercent -isnot [ValueType] -or $weekly[0].usedPercent -is [bool]) { return $null }
+        $used = [double]$weekly[0].usedPercent
+        if ([double]::IsNaN($used) -or [double]::IsInfinity($used) -or $used -lt 0) { return $null }
+        if ($used -ge 100) { $selected = $weekly[0]; $label = '周额度' }
+    }
+    if ($null -eq $selected -and $fiveHour.Count -eq 1) { $selected = $fiveHour[0] }
+    if ($null -eq $selected -or $null -eq $selected.resetsAt -or $selected.resetsAt -isnot [ValueType] -or $selected.resetsAt -is [bool]) { return $null }
+    try {
+        $epoch = [long]$selected.resetsAt
+        if ($epoch -le 0) { return $null }
+        $reset = [DateTimeOffset]::FromUnixTimeSeconds($epoch).LocalDateTime
+    } catch { return $null }
+    return [pscustomobject]@{ ResetAt = $reset; Label = $label }
 }
 function Get-CodexQuota {
-    $opened = $false
-    $cursorSaved = $false
-    $windowElement = $null
     try {
-        Initialize-Automation
-        if ([CodexSendNative]::Locked()) { return $null }
-        $window = Get-CodexWindow
-        if (-not $window -or -not (Focus-Codex $window.MainWindowHandle)) { return $null }
-        $ae = [System.Windows.Automation.AutomationElement]
-        $scope = [System.Windows.Automation.TreeScope]::Descendants
-        $windowElement = $ae::FromHandle($window.MainWindowHandle)
-        $buttonType = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-        $button = @($windowElement.FindAll($scope, $buttonType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') -and -not $_.Current.IsOffscreen }) | Select-Object -First 1
-        if (-not $button) { return $null }
-        $menuType = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
-        $findMenu = {
-            @($windowElement.FindAll($scope, $menuType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') -and -not $_.Current.IsOffscreen }) | Select-Object -First 1
-        }
-        $menu = & $findMenu
-        if (-not $menu) {
-            $button.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            $opened = $true
-            for ($wait = 0; $wait -lt 15; $wait++) {
-                Start-Sleep -Milliseconds 100
-                $menu = & $findMenu
-                if ($menu) { break }
-            }
-        }
-        if (-not $menu) { return $null }
-        $rows = @()
-        foreach ($element in $menu.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)) {
-            $name = $element.Current.Name
-            if ($element.Current.ControlType -ne [System.Windows.Automation.ControlType]::MenuItem) { continue }
-            $label = if ($name -match '(?i)^5[- ]hour limit|^5\s*小时|^五小时') { '5 小时额度' }
-                     elseif ($name -match '(?i)^weekly limit|^每周|^周额度|^周限额') { '周额度' }
-                     else { continue }
-            if ($name -notmatch '([0-9]+(?:\.[0-9]+)?)\s*%') { continue }
-            $percent = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture)
-            if ($percent -lt 0 -or $percent -gt 100) { continue }
-            if ($name -match '(?i)left|remaining|剩余|可用') { $exhausted = ($percent -eq 0) }
-            elseif ($name -match '(?i)used|已用|已使用') { $exhausted = ($percent -eq 100) }
-            else { continue }
-            $rows += [pscustomobject]@{ Element = $element; Label = $label; Exhausted = $exhausted }
-        }
-        $selected = @(Select-QuotaRows $rows)
-        if ($selected.Count -eq 0) { return $null }
-        $cursor = [CodexSendNative+Point]::new()
-        $cursorSaved = [CodexSendNative]::GetPhysicalCursorPos([ref]$cursor)
-        if (-not $cursorSaved) { return $null }
-        $resets = @()
-        $tipCondition = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::ToolTip)
-        foreach ($row in $selected) {
-            if ([CodexSendNative]::GetForegroundWindow() -ne $window.MainWindowHandle) { return $null }
-            $rectangle = $row.Element.Current.BoundingRectangle
-            if ($rectangle.Width -le 0 -or $rectangle.Height -le 0) { return $null }
-            [void][CodexSendNative]::SetPhysicalCursorPos([int]($rectangle.X + $rectangle.Width / 2), [int]($rectangle.Y + $rectangle.Height / 2))
-            Start-Sleep -Milliseconds 650
-            $minutes = $null
-            for ($wait = 0; $wait -lt 8; $wait++) {
-                $tips = @($windowElement.FindAll($scope, $tipCondition) | Where-Object { -not $_.Current.IsOffscreen })
-                if ($tips.Count -eq 1) { $minutes = ConvertFrom-QuotaCountdown $tips[0].Current.Name }
-                if ($null -ne $minutes) { break }
-                Start-Sleep -Milliseconds 100
-            }
-            if ($null -eq $minutes) { return $null }
-            $resets += [pscustomobject]@{ ResetAt = (Get-Date).AddMinutes($minutes); Label = $row.Label }
-        }
-        return $resets | Sort-Object ResetAt -Descending | Select-Object -First 1
+        $cli = Get-CodexCliPath
+        if (-not $cli) { return $null }
+        return Select-QuotaWindow (Read-CodexRateLimits $cli)
     } catch { return $null }
-    finally {
-        if ($cursorSaved) { [void][CodexSendNative]::SetPhysicalCursorPos($cursor.X, $cursor.Y) }
-        if ($opened -and $windowElement) {
-            try {
-                $freshButton = @($windowElement.FindAll($scope, $buttonType) | Where-Object { $_.Current.Name -in @('用量', 'Usage') }) | Select-Object -First 1
-                $freshButton.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
-            } catch { }
-        }
-    }
 }
+
 function Get-DefaultSchedule([datetime]$Now, $Quota = $null) {
     $target = $null
     $message = '未读到额度倒计时，请手动填写时间。'
@@ -209,9 +214,6 @@ function Initialize-Automation {
 using System;
 using System.Runtime.InteropServices;
 public static class CodexSendNative {
-    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
-    [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out Point point);
-    [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -558,15 +560,20 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
         $ui[$name] = $window.FindName($name)
     }
-    $quota = Get-CodexQuota
     $today = Get-Date
-    $defaults = Get-DefaultSchedule $today $quota
+    $defaults = Get-DefaultSchedule $today
     $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
     $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
     $ui.DayBox.Text = $defaults.DayText
     $ui.TimeBox.Text = $defaults.TimeText
-    $ui.TimeHint.Text = $defaults.Message
+    $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
     $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
+
+    $ui.StartButton.Content = '读取额度中…'
+    $ui.StartButton.IsEnabled = $false
+    $ui.StatusTitle.Text = '后台读取额度中'
+    $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
+    $ui.Progress.IsIndeterminate = $true
 
     if ($PreviewPath) {
         $surface = $window.Content
@@ -587,7 +594,9 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     $log = $logPath
     $runId = $runIdentifier
     $state = @{
-        Phase = 'Idle'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults
+        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults; UserEdited = $false
+        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
+        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
         Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
         ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
         WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
@@ -614,6 +623,53 @@ try {
 '@
     $timer = [System.Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [timespan]::FromMilliseconds(150)
+    $state.ApplyQuota = {
+        param($Quota)
+        $readAt = Get-Date
+        $state.Defaults = & $state.CreateDefault $readAt $Quota
+        $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
+        $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
+        $state.Phase = 'Idle'
+        $ui.TimeHint.Text = $state.Defaults.Message
+        if (-not $state.UserEdited) {
+            $ui.DayBox.Text = $state.Defaults.DayText
+            $ui.TimeBox.Text = $state.Defaults.TimeText
+        }
+        $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
+                             elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
+                             else { '请填写计划发送时间' }
+        $ui.StatusTitle.Text = '等待设置时间'
+        $ui.StatusDetail.Text = if ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
+        $ui.Progress.IsIndeterminate = $false
+        $ui.Progress.Value = 0
+        $ui.StartButton.Content = '开始倒计时'
+        $ui.StartButton.IsEnabled = $true
+    }.GetNewClosure()
+    foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
+        $box.Add_TextChanged({
+            if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
+        }.GetNewClosure())
+    }
+    $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Get-CodexQuota')) {
+        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+    }
+    $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
+    $window.Add_Loaded({
+        if ($state.Phase -ne 'Loading' -or $state.QuotaWorker) { return }
+        try {
+            $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+            $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
+            $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+            $state.QuotaRunspace.Open()
+            $state.QuotaWorker = [PowerShell]::Create()
+            $state.QuotaWorker.Runspace = $state.QuotaRunspace
+            [void]$state.QuotaWorker.AddScript($quotaScript)
+            $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
+        } catch {
+            & $state.ApplyQuota $null
+        }
+    }.GetNewClosure())
+
     $state.Finish = {
         param([int]$Code, [string]$Message, [bool]$Invoked = $false)
         $state.ExitCode = $Code
@@ -693,7 +749,21 @@ try {
     }.GetNewClosure())
     $timer.Add_Tick({
         try {
-            if ($state.Phase -eq 'Waiting') {
+            if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
+                try {
+                    $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
+                    $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
+                    & $state.ApplyQuota $quotaResult
+                } catch {
+                    & $state.ApplyQuota $null
+                } finally {
+                    $state.QuotaWorker.Dispose()
+                    $state.QuotaRunspace.Dispose()
+                    $state.QuotaWorker = $null
+                    $state.QuotaRunspace = $null
+                    $state.QuotaAsync = $null
+                }
+            } elseif ($state.Phase -eq 'Waiting') {
                 $remaining = ($state.Target - (Get-Date)).TotalSeconds
                 if ($remaining -gt 0) {
                     $wholeSeconds = [int][math]::Ceiling($remaining)
@@ -751,7 +821,17 @@ try {
     }.GetNewClosure())
     $timer.Start()
     try { [void]$window.ShowDialog() }
-    finally { $timer.Stop() }
+    finally {
+        $timer.Stop()
+        if ($state.QuotaWorker) {
+            try {
+                if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }
+            } finally {
+                $state.QuotaWorker.Dispose()
+                if ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
+            }
+        } elseif ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
+    }
     return [int]$state.ExitCode
 }
 

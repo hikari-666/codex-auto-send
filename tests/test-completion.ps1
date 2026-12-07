@@ -24,6 +24,8 @@ foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management
 }
 $script:quotaFixture = [pscustomobject]@{ ResetAt = (Get-Date).AddHours(2); Label = 'Test quota' }
 function Get-CodexQuota { return $script:quotaFixture }
+function Get-CodexCliPath { throw 'Forbidden CLI lookup in UI-only test.' }
+function Read-CodexRateLimits { throw 'Forbidden account access in UI-only test.' }
 function Log($Message) { }
 function Initialize-Automation { throw 'Forbidden real automation path reached by UI-only test.' }
 function Get-CodexWindow { throw 'Forbidden window lookup reached by UI-only test.' }
@@ -41,7 +43,22 @@ $needle = '[void]$window.ShowDialog()'
 if (-not $show.Contains($needle)) { throw 'ShowDialog replacement anchor missing.' }
 $assertionBlock = @'
 $timer.Stop()
-Assert-Equal $ui.DayBox.Text ([string]$today.Day) 'Default displayed day stays today'
+Assert-Equal $state.Phase 'Loading' 'Window can appear before quota finishes'
+Assert-Equal $ui.StartButton.IsEnabled $false 'No countdown starts while quota is loading'
+Assert-Equal $state.QuotaWorker $null 'No background account access before a window is loaded'
+& $state.ApplyQuota $script:quotaFixture
+$defaults = $state.Defaults
+$state.Phase = 'Loading'
+$state.UserEdited = $false
+$ui.TimeBox.Text = '17:42'
+Assert-Equal $state.UserEdited $true 'Typing during quota loading is detected'
+& $state.ApplyQuota $script:quotaFixture
+Assert-Equal $ui.TimeBox.Text '17:42' 'Background result never overwrites manual typing'
+$ui.DayBox.Text = $defaults.DayText
+$ui.TimeBox.Text = $defaults.TimeText
+$state.UserEdited = $false
+
+Assert-Equal $ui.DayBox.Text $state.Defaults.DayText 'Default displayed day stays today'
 Assert-Equal $ui.TimeBox.Text (Get-DefaultSchedule $today $script:quotaFixture).TimeText 'Displayed default time comes from quota reset plus buffer'
 Assert-Equal $state.Defaults.Target ($defaults.Target) 'Default future target is retained in GUI state'
 Assert-Equal $state.Phase 'Idle' 'No countdown or worker started'
@@ -96,6 +113,7 @@ Assert-Equal $exitCode 0 'UI-only test returned final no-op result'
 $script:quotaFixture = $null
 $missingAssertions = @'
 $timer.Stop()
+& $state.ApplyQuota $null
 Assert-Equal $ui.TimeBox.Text '' 'Missing quota leaves time blank'
 Assert-Equal ($ui.TimeHint.Text.Contains('手动填写')) $true 'Missing quota has a visible explanation'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
@@ -108,5 +126,47 @@ Assert-Equal $state.Worker $null 'No automatic send starts without a time'
 $missingShow = $definition.Extent.Text.Replace($needle, $missingAssertions)
 . ([scriptblock]::Create($missingShow))
 [void](Show-SenderWindow)
+
+$asyncAssertions = @'
+$timer.Stop()
+$window.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.FrameworkElement]::LoadedEvent))
+Assert-Equal $state.Phase 'Loading' 'Loaded schedules asynchronous work without blocking the window'
+Assert-Equal ($null -ne $state.QuotaWorker) $true 'Background runspace created after Loaded'
+$limit=(Get-Date).AddSeconds(4)
+while($state.Phase -eq 'Loading' -and (Get-Date) -lt $limit){
+    Start-Sleep -Milliseconds 20
+    & $state.TestTick
+}
+Assert-Equal $state.Phase 'Idle' 'Asynchronous completion returns to editable form'
+Assert-Equal $state.Defaults.Message.Contains('Test quota') $true 'Only synthetic quota result applied'
+Assert-Equal $ui.TimeBox.Text $state.Defaults.TimeText 'Asynchronous result fills the default time'
+Assert-Equal $ui.StartButton.IsEnabled $true 'Start enabled after background completion'
+Assert-Equal $state.QuotaWorker $null 'Quota PowerShell disposed'
+Assert-Equal $state.QuotaRunspace $null 'Quota runspace disposed'
+Assert-Equal $state.QuotaAsync $null 'Quota job handle cleared'
+
+'@
+function Get-CodexQuota { [pscustomobject]@{ ResetAt = (Get-Date).AddHours(2); Label = 'Test quota' } }
+$asyncShow = $definition.Extent.Text.Replace($tick.Extent.Text, ('$state.TestTick = ' + $tick.Arguments[0].Extent.Text))
+$asyncShow = $asyncShow.Replace($needle, $asyncAssertions)
+. ([scriptblock]::Create($asyncShow))
+[void](Show-SenderWindow)
+
+
+$cancelAssertions = @'
+$timer.Stop()
+$window.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.FrameworkElement]::LoadedEvent))
+Assert-Equal ($null -ne $state.QuotaWorker) $true 'Closing test owns a background quota worker'
+$script:cancelWorker = $state.QuotaWorker
+$script:cancelRunspace = $state.QuotaRunspace
+'@
+function Get-CodexQuota { Start-Sleep -Seconds 20; return $null }
+$cancelShow = $definition.Extent.Text.Replace($needle, $cancelAssertions)
+. ([scriptblock]::Create($cancelShow))
+$cancelClock = [Diagnostics.Stopwatch]::StartNew()
+[void](Show-SenderWindow)
+Assert-Equal ($cancelClock.ElapsedMilliseconds -lt 5000) $true 'Closing never waits for the slow quota result'
+Assert-Equal $script:cancelWorker.InvocationStateInfo.State ([System.Management.Automation.PSInvocationState]::Stopped) 'Closing stops the owned quota pipeline'
+Assert-Equal $script:cancelRunspace.RunspaceStateInfo.State ([System.Management.Automation.Runspaces.RunspaceState]::Closed) 'Closing disposes the owned quota runspace'
 
 Write-Host ('PASS: {0} GUI default/completion checks; no window shown, countdown, backend, logging or message send.' -f $script:checks)

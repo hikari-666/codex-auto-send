@@ -35,14 +35,17 @@ try {
     $window=$ae::FromHandle($child.MainWindowHandle)
     $controls=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
     $names=@($controls | ForEach-Object {$_.Current.Name})
-    if('等待设置时间' -notin $names -or '开始倒计时' -notin $names -or '取消' -notin $names){throw 'Unexpected GUI state'}
+    if ((('等待设置时间' -notin $names) -and ('后台读取额度中' -notin $names)) -or '取消' -notin $names){throw 'Unexpected GUI state'}
     $pattern=$window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     if($pattern.Current.WindowVisualState -ne [System.Windows.Automation.WindowVisualState]::Normal){throw 'Shortcut opened a minimized or maximized GUI unexpectedly'}
     $pattern.Close()
     $window=$null
     if(-not $process.WaitForExit(5000)){throw 'Owned shortcut test did not close cleanly'}
     if($process.ExitCode -ne 0){throw 'Shortcut launch returned failure'}
-    'PASS: actual desktop shortcut opened normal-sized GUI in Idle and closed cleanly; no countdown or send.'
+    $ownedCli = @(Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $child.Id) |
+        Where-Object { $_.Name -eq 'codex.exe' -and $_.CommandLine -like '*app-server --stdio*' })
+    if ($ownedCli.Count) { throw 'Closing during quota loading leaked an owned CLI process' }
+    'PASS: actual desktop shortcut opened normal-sized GUI in Loading/Idle and closed cleanly with no owned CLI left; no countdown or send.'
 } finally {
     if($window){try{$window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()}catch{}}
     if(-not $process.HasExited){

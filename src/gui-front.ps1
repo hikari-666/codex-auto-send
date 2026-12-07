@@ -133,15 +133,20 @@
     foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
         $ui[$name] = $window.FindName($name)
     }
-    $quota = Get-CodexQuota
     $today = Get-Date
-    $defaults = Get-DefaultSchedule $today $quota
+    $defaults = Get-DefaultSchedule $today
     $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
     $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
     $ui.DayBox.Text = $defaults.DayText
     $ui.TimeBox.Text = $defaults.TimeText
-    $ui.TimeHint.Text = $defaults.Message
+    $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
     $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
+
+    $ui.StartButton.Content = '读取额度中…'
+    $ui.StartButton.IsEnabled = $false
+    $ui.StatusTitle.Text = '后台读取额度中'
+    $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
+    $ui.Progress.IsIndeterminate = $true
 
     if ($PreviewPath) {
         $surface = $window.Content
@@ -162,7 +167,9 @@
     $log = $logPath
     $runId = $runIdentifier
     $state = @{
-        Phase = 'Idle'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults
+        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults; UserEdited = $false
+        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
+        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
         Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
         ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
         WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
@@ -189,6 +196,53 @@ try {
 '@
     $timer = [System.Windows.Threading.DispatcherTimer]::new()
     $timer.Interval = [timespan]::FromMilliseconds(150)
+    $state.ApplyQuota = {
+        param($Quota)
+        $readAt = Get-Date
+        $state.Defaults = & $state.CreateDefault $readAt $Quota
+        $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
+        $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
+        $state.Phase = 'Idle'
+        $ui.TimeHint.Text = $state.Defaults.Message
+        if (-not $state.UserEdited) {
+            $ui.DayBox.Text = $state.Defaults.DayText
+            $ui.TimeBox.Text = $state.Defaults.TimeText
+        }
+        $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
+                             elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
+                             else { '请填写计划发送时间' }
+        $ui.StatusTitle.Text = '等待设置时间'
+        $ui.StatusDetail.Text = if ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
+        $ui.Progress.IsIndeterminate = $false
+        $ui.Progress.Value = 0
+        $ui.StartButton.Content = '开始倒计时'
+        $ui.StartButton.IsEnabled = $true
+    }.GetNewClosure()
+    foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
+        $box.Add_TextChanged({
+            if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
+        }.GetNewClosure())
+    }
+    $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Get-CodexQuota')) {
+        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+    }
+    $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
+    $window.Add_Loaded({
+        if ($state.Phase -ne 'Loading' -or $state.QuotaWorker) { return }
+        try {
+            $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+            $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
+            $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+            $state.QuotaRunspace.Open()
+            $state.QuotaWorker = [PowerShell]::Create()
+            $state.QuotaWorker.Runspace = $state.QuotaRunspace
+            [void]$state.QuotaWorker.AddScript($quotaScript)
+            $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
+        } catch {
+            & $state.ApplyQuota $null
+        }
+    }.GetNewClosure())
+
     $state.Finish = {
         param([int]$Code, [string]$Message, [bool]$Invoked = $false)
         $state.ExitCode = $Code
@@ -268,7 +322,21 @@ try {
     }.GetNewClosure())
     $timer.Add_Tick({
         try {
-            if ($state.Phase -eq 'Waiting') {
+            if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
+                try {
+                    $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
+                    $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
+                    & $state.ApplyQuota $quotaResult
+                } catch {
+                    & $state.ApplyQuota $null
+                } finally {
+                    $state.QuotaWorker.Dispose()
+                    $state.QuotaRunspace.Dispose()
+                    $state.QuotaWorker = $null
+                    $state.QuotaRunspace = $null
+                    $state.QuotaAsync = $null
+                }
+            } elseif ($state.Phase -eq 'Waiting') {
                 $remaining = ($state.Target - (Get-Date)).TotalSeconds
                 if ($remaining -gt 0) {
                     $wholeSeconds = [int][math]::Ceiling($remaining)
@@ -326,6 +394,16 @@ try {
     }.GetNewClosure())
     $timer.Start()
     try { [void]$window.ShowDialog() }
-    finally { $timer.Stop() }
+    finally {
+        $timer.Stop()
+        if ($state.QuotaWorker) {
+            try {
+                if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }
+            } finally {
+                $state.QuotaWorker.Dispose()
+                if ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
+            }
+        } elseif ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
+    }
     return [int]$state.ExitCode
 }
