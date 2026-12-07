@@ -140,7 +140,142 @@ function Select-QuotaWindow($Result) {
     } catch { return $null }
     return [pscustomobject]@{ ResetAt = $reset; Label = $label }
 }
+function Read-LocalQuotaTail([string]$Path) {
+    $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        $length = $stream.Length
+        $offset = [math]::Max(0, $length - 131072)
+        [void]$stream.Seek($offset, [IO.SeekOrigin]::Begin)
+        $buffer = [byte[]]::new([int]($length - $offset))
+        $count = 0
+        while ($count -lt $buffer.Length) {
+            $read = $stream.Read($buffer, $count, $buffer.Length - $count)
+            if ($read -eq 0) { break }
+            $count += $read
+        }
+        if ($count -eq 0) { return $null }
+        $first = if ($offset -gt 0) { [Array]::IndexOf($buffer, [byte]10, 0, $count) + 1 } else { 0 }
+        $last = [Array]::LastIndexOf($buffer, [byte]10, $count - 1, $count)
+        if ($last -lt $first) { return $null }
+        if ($last -ne $count - 1) { return [pscustomobject]@{ ObservedAt = $null; Limits = $null } }
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, $first, $last - $first + 1)
+        $lines = $text.Split([char]10)
+        for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+            if (-not $lines[$i].Contains('"rate_limits"') -or -not $lines[$i].Contains('token_count')) { continue }
+            try { $record = $lines[$i] | ConvertFrom-Json } catch { return [pscustomobject]@{ ObservedAt = $null; Limits = $null } }
+            if ($record.type -ne 'event_msg' -or $record.payload.type -ne 'token_count') { continue }
+            $limits = $record.payload.rate_limits
+            if ($null -eq $limits) { $limits = $record.payload.info.rate_limits }
+            if ($null -eq $limits) { continue }
+            $limitId = if ($limits.PSObject.Properties['limitId']) { $limits.limitId } else { $limits.limit_id }
+            if ($limitId -notin @($null, '', 'codex')) { continue }
+            $observed = [DateTimeOffset]::MinValue
+            if ([string]$record.timestamp -notmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+                -not [DateTimeOffset]::TryParse([string]$record.timestamp, [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref]$observed)) {
+                return [pscustomobject]@{ ObservedAt = $null; Limits = $null }
+            }
+            return [pscustomobject]@{ ObservedAt = $observed; Limits = $limits }
+        }
+        return $null
+    } finally { $stream.Dispose() }
+}
+function Select-LocalQuota($Record, [DateTimeOffset]$Now, [DateTimeOffset]$NotBefore) {
+    if ($null -eq $Record -or $Record.ObservedAt -isnot [DateTimeOffset]) { return $null }
+    $age = ($Now - $Record.ObservedAt).TotalSeconds
+    if ($age -lt 0 -or $age -gt 60 -or $Record.ObservedAt -lt $NotBefore) { return $null }
+    $limits = $Record.Limits
+    if ($null -eq $limits) { return $null }
+    $limitId = if ($limits.PSObject.Properties['limitId']) { $limits.limitId } else { $limits.limit_id }
+    if ($limitId -notin @($null, '', 'codex')) { return $null }
+    $windows = @()
+    foreach ($name in @('primary', 'secondary')) {
+        $window = $limits.$name
+        if ($null -eq $window) { return $null }
+        $windows += [pscustomobject]@{
+            windowDurationMins = $(if ($window.PSObject.Properties['windowDurationMins']) { $window.windowDurationMins } else { $window.window_minutes })
+            usedPercent = $(if ($window.PSObject.Properties['usedPercent']) { $window.usedPercent } else { $window.used_percent })
+            resetsAt = $(if ($window.PSObject.Properties['resetsAt']) { $window.resetsAt } else { $window.resets_at })
+        }
+    }
+    if (@($windows | Where-Object windowDurationMins -eq 300).Count -ne 1 -or
+        @($windows | Where-Object windowDurationMins -eq 10080).Count -ne 1) { return $null }
+    try {
+        foreach ($window in $windows) {
+            if ($window.usedPercent -isnot [ValueType] -or $window.usedPercent -is [bool] -or
+                $window.resetsAt -isnot [ValueType] -or $window.resetsAt -is [bool]) { return $null }
+            $used = [double]$window.usedPercent
+            if ([double]::IsNaN($used) -or [double]::IsInfinity($used) -or $used -lt 0 -or $used -gt 100) { return $null }
+            $epoch = [double]$window.resetsAt
+            if ([double]::IsNaN($epoch) -or [double]::IsInfinity($epoch) -or $epoch -le 0 -or $epoch -ne [math]::Floor($epoch)) { return $null }
+            $reset = [DateTimeOffset]::FromUnixTimeSeconds([long]$window.resetsAt)
+            if ($reset -gt $Record.ObservedAt.AddMinutes([double]$window.windowDurationMins + 1)) { return $null }
+            if ($window.windowDurationMins -eq 10080 -and $reset -le $Now) { return $null }
+        }
+        $quota = Select-QuotaWindow ([pscustomobject]@{
+            rateLimits = [pscustomobject]@{ limitId = 'codex'; primary = $windows[0]; secondary = $windows[1] }
+        })
+        if ($null -eq $quota -or $quota.ResetAt -le $Now.LocalDateTime) { return $null }
+        $quota | Add-Member NoteProperty Source 'Local'
+        $quota | Add-Member NoteProperty ObservedAt $Record.ObservedAt
+        return $quota
+    } catch { return $null }
+}
+function Get-LocalCodexQuota([string]$HomePath = '', [DateTimeOffset]$Now = [DateTimeOffset]::Now) {
+    try {
+        if (-not $HomePath) {
+            $profilePath = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+            $HomePath = if ($env:CODEX_HOME) { [Environment]::ExpandEnvironmentVariables($env:CODEX_HOME.Trim().Trim('"')) } else { Join-Path $profilePath '.codex' }
+            if ($HomePath -eq '~' -or $HomePath.StartsWith('~\') -or $HomePath.StartsWith('~/')) { $HomePath = $profilePath + $HomePath.Substring(1) }
+        }
+        $HomePath = [IO.Path]::GetFullPath($HomePath)
+        if ($HomePath.StartsWith('\\')) { return $null }
+        # Only credential-file metadata is read; never open or copy its contents.
+        $auth = [IO.FileInfo]::new((Join-Path $HomePath 'auth.json'))
+        if (-not $auth.Exists) { return $null }
+        $notBefore = [DateTimeOffset]::new($auth.LastWriteTimeUtc)
+        $root = [IO.DirectoryInfo]::new((Join-Path $HomePath 'sessions'))
+        if (-not $root.Exists -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+        $pending.Push($root)
+        $files = [Collections.Generic.List[IO.FileInfo]]::new()
+        while ($pending.Count) {
+            if ($clock.ElapsedMilliseconds -gt 250) { return $null }
+            $directory = $pending.Pop()
+            foreach ($file in $directory.EnumerateFiles('rollout-*.jsonl')) {
+                if ($clock.ElapsedMilliseconds -gt 250) { return $null }
+                if (-not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.LastWriteTimeUtc -ge $Now.UtcDateTime.AddSeconds(-60)) {
+                    $files.Add($file)
+                    if ($files.Count -gt 8) { return $null }
+                }
+            }
+            foreach ($child in $directory.EnumerateDirectories()) {
+                if (-not ($child.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $pending.Push($child) }
+            }
+        }
+        $latest = $null
+        foreach ($file in $files) {
+            $record = Read-LocalQuotaTail $file.FullName
+            if ($null -eq $record) { continue }
+            if ($null -eq $record.ObservedAt) { return $null }
+            if ($null -eq $latest -or $record.ObservedAt -gt $latest.ObservedAt) { $latest = $record }
+            elseif ($record.ObservedAt -eq $latest.ObservedAt) {
+                $oldQuota = Select-LocalQuota $latest $Now $notBefore
+                $newQuota = Select-LocalQuota $record $Now $notBefore
+                if ($null -eq $oldQuota -or $null -eq $newQuota -or $oldQuota.Label -ne $newQuota.Label -or $oldQuota.ResetAt -ne $newQuota.ResetAt) { return $null }
+            }
+        }
+        $auth.Refresh()
+        if (-not $auth.Exists -or $auth.LastWriteTimeUtc -ne $notBefore.UtcDateTime) { return $null }
+        return Select-LocalQuota $latest $Now $notBefore
+    } catch { return $null }
+}
+
 function Get-CodexQuota {
+    $local = Get-LocalCodexQuota
+    if ($null -ne $local) { return $local }
     try {
         $cli = Get-CodexCliPath
         if (-not $cli) { return $null }
@@ -426,8 +561,42 @@ function Wait-Target([datetime]$Target) {
     Write-Host (([char]13) + ('   到达 {0:HH:mm:ss}，开始检查发送条件。' -f (Get-Date)).PadRight(72)) -ForegroundColor Green
 }
 function Show-SenderWindow([string]$PreviewPath = '') {
-    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-    [xml]$markup = @'
+    $logPath = $log
+    $runIdentifier = $runId
+    $log = $logPath
+    $runId = $runIdentifier
+    $state = @{
+        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; UserEdited = $false
+        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
+        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
+        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
+        ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
+        WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
+    }
+    $timer = $null
+    try {
+        if (-not $PreviewPath) {
+            # Query while WPF loads, rather than adding network latency after first render.
+            $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Read-LocalQuotaTail', 'Select-LocalQuota', 'Get-LocalCodexQuota', 'Get-CodexQuota')) {
+                'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+            }
+            $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
+            try {
+                $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+                $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
+                $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+                $state.QuotaRunspace.Open()
+                $state.QuotaWorker = [PowerShell]::Create()
+                $state.QuotaWorker.Runspace = $state.QuotaRunspace
+                [void]$state.QuotaWorker.AddScript($quotaScript)
+                $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
+            } catch {
+                if ($state.QuotaWorker) { $state.QuotaWorker.Dispose(); $state.QuotaWorker = $null }
+                if ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose(); $state.QuotaRunspace = $null }
+            }
+        }
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Codex 定时发送" Width="680" Height="690" MinWidth="620" MinHeight="640"
@@ -540,72 +709,61 @@ function Show-SenderWindow([string]$PreviewPath = '') {
   </ScrollViewer>
 </Window>
 '@
-    $reader = [System.Xml.XmlNodeReader]::new($markup)
-    $window = [System.Windows.Markup.XamlReader]::Load($reader)
-    $reader.Close()
-    $markStream = [IO.MemoryStream]::new([Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAAACXBIWXMAAAsTAAALEwEAmpwYAAAgAElEQVR4nO2dd7RdRfXHR0SwUKRJDwZp0tRAqNIMKiAo4A8UgwEBgyBNqQJqAtLsNAVBAtJEqgUwBgsIIlIE6aiAEHonAklI3ue3du6OuXnJu+/cM/3c+azFYq388e7MnHv3mdmz9/drTKFQKBQKhUIhQYC3AIsAywArAqvq/1fUf39L7DEWCoWaAO8BRgBfBE4ALgFuBZ4BJjM404FngXuBq4HTgYOBjwJLlQdTKCQC8Fbgg8C+wM+Af+Kfp4ArNSisL2OIvQ6FQs8AvAPYHjgPeIH4PA9cDIwEFoi9PoVC4wDmAz4DXAr8l3SZpDuRLYF5Yq9boZA1wBDgOOBp8uNx4ERgpdjrWChkBfAR4CpgGvkjc7gIWCv2uhYKSQNsAFxHc5kgc4y9zoVCUmgm/9f0DuOB1WOve6EQFWBR4Kd6995rTAW+XW4OCj0JsB0wMfavMAGeAEbFfh6FQhCAFbTCrjDnsWDZ8jUsNBbgU8BL5Zc/IM8B28Z+ToWCU4B59U68r/z4B0XW6GQpfipfw0JTtvy3lB9+1/xNOhRjP79CoTbARlornxqvax/Bv/U/qTR8kfSQtdvQ9isILAasDWyuZco7AbsAo/W/z+q/fRxYF3gvMH/56hdqA3xSf2ixMuu/AX4I7AdsBawMvLvi1eQw4NPa8Se1/fdHPL68JmtZsTNyDWA34FTgGm1prts70afreBMwrq0lerHysyh0RHvxQ5bxPgicJddpvrbNwML6hvyh7hpCImu5d7/xzCO7A+2VuF4bkUIggeEBDQoSbIpGQmEWwNcDfREfAo6Vt16M9de37TeBRwnHt3RnMk4FTlJAAsKd+txLzqKXAQ73/GWT7expwDomEfRN/HFtVW5C85JtMLhJBVoWj/1sCgEBvuTxnCxJuqNTP39qnmGclvn2OlOBXwKbxn4uBc+oGs50T4Ux8jZ5e04PERiqycNS99DiJi39LoKrTQPYBngT92+PH1bJ2qcMsDFwh+O1yZm7gc9LYVjsZ1Nwt+V1Xdr7e+D9TXlAej23n17nFVr8Q2oSYj+bggXSxqoR3RWyixjTVC099R2QrXBhFqIBsULsZ1OoZ64hWW+XV3rrNv1BAG9ruOJR3Zudr5XKw4wADsUdl/eCKIYoAGnLb2HuSC3BarGfU2EQ5HwOvIEbTm3qln8majcmnZBTHK1Zk3kdODD2Myt0buuVLjVb5HpsTJMXWguERiVUsZcTl0vgjP0MC/3Qs5qLH/8Xmry4wBbAXQ7Wqpd5GPhA7GdZmP0MW8VcczAau8XTAqDLSAtpe74PuEHfrL8AzldrtctUqvxmvZr7j4eaDhtekfbl2M+10Ppy/xF7xjZxMYF3aaOOq9xIHV7VZ/RttVFbB1io5k3FqtrOfQjwE03QxVJuniLFQ36eXKHql2JbBw/yxw29Dt01orqx2J6PVeEVr9V1KiqyoyZu7wk8zz45fvqcX6Fz4k+EJWyQLebbmrTIwHo6r9A8qm3IqyRwG3Q88FjAuZ8cc849iUpG2Z5BG1PtBSwNnBthS/xnfQO/1aR32zECuDBQ/uC42HPuGYB3Ak9Zbt22Mw1AKtVU70DO2iG5HfiYyQDgfcDZAdqhD449154A2MfyQZ1umuNn8C/C24uPzLGFlpYS9I897gjkxbJn7Hk2Gk1wifabjYhH7u28a+g1WehquGPkZsFkDi0lYl95ElFf+nTsOTYWB5n/bK9uIpbvSnfcUNO8F8koT/Lwcu36odhzbCSWb77rM926zqsKRM9HOOdvYhoMsJSn3ZQoQi8Ye36NQre+NnJW2bX2aibbpb5B1WPSnk1viOonjnKcB6m0X/zvQwr26P1uXcbn9AyA5VW/LyRT1f9vYdODAJ/w4MTU2BLzGGc2m4z35hkpGh0foXz3KmAl0+MAq2jvgSskX7Ne7Hk1pcKtLn81eQS4nRx/+aogNyrbxJ5/SgBDVA3KFXc3reI0OMD3LB7ATiZhgPUlSBEWSSh+uSjhdkwOusy9HDrARxWqYFHb/XKq+v3AMtr+GlKnX4pgThGz0djzTx1ajUb3ONQYbEzpeVC0DbQuZ5nEAOaT5JD2lYdEhD/Xij3/nACWc9hVeU3s+fRi488WJiGAHSK4+Mqd9Lax554rwLoWdub92T72fLJDO7rqMDGVu2xgzQjS23L8OVh2HLHnnzu0hEhcdFpKcrE4EHW5+HW3YOclUr57cmBJq+laQ7Bk7Pk3CeAkR89nr9hzyQbRZLdY6D0il+/up7oDIfkT8MFY824ytHI3Uh5ti1z1ll1Zh4V+jzZq/NpS8HPFSOP/SAT13cd1zbLrdcgJWopDLvwUd489lxTvXUXe+zZH12KPRRKeuJKwSHLqqFSvOpsIsL+D5ybXi70drLX6bQuVhHat1nJZwHksCJzgSJ68Kn16zl821DwLszUPudjhbWV6+Cz1JeB+/HF8oLlsHkF9V6oG1zd52rYfo14A/1GTjfHq6bi0yQhaxzxbrjS9hCbG9gAewT/ez1i69RYFmFBMVLnvrLaOskvRisdOa/WGlntn04mI/XFPboaWMT2y1f+c4waLwdjY85ykki+kHNexuclxSV4COLLLIppnctEiAFZycL17hOmBrKlIR4dmCc/JvlDnfcmPvNdkhoOKRzF73cAkDnCR5fO90zQRlaseE8l+eprPbTJwWoA53AFsanpbsLRPjw7J5gdoWZ3ZspppEsCGnhN8g/Gy5/n5TPrJFviLOWyB51LxeIqnisdXNVGYZPEM8AfL+R1pGnTWPziAAcNgTPQ4xyU8jVl2St/JKQnWdiUmNzrPEaapaWuTppSYDTea3NE3wC9Jgwc85zRc8yu5IjOZAWymDr2h+XVK8mW0gqAIqdocWfPVZ9BzUIirvarc5nGuH3A4zntzsdeai2TWJcRlshZfLWASgJY7sQ15molINRMwibS4OfEA8KqWk86boSfjGEe18K6YmIJVGfBhy3l83+SGNp/EPu/nFgAei22hXQdg5wiCpd1wIzAscv7rMYvx32JyAjgssJZdUwLAZiYjdL7SYpwDooNwJrB4pLU6w2Ls8iKd3+QAMJa0STUA3G0yQX5E6qQbstTZFS/GOGLRqna1IX0dB+AQ/POmVlj1NSwAXGTy6NfY34NDTgzuDqkJqQKiNowyKQPs7Xnb/6o2hAzRz5vesABwukkYYEuHMtgpcWkoSW7tcKzLSSZVdHvjQhRxoPPPqf3r9xsYAE4zCSLKScAVNJvXgW8C7/C8ludbjPFSkyLSlOGx+eWqgYpgSgDw/lzfpa64oX0IZ1Y+hhRKncmjPu/cgaOpz60mNaQRA3gC9zw9mGVXCQBer6xGRhAyma4S78O1em4+PXaIKEhofi+NSx7W9jMWY3rWpIQ+ILlfdc3Pq5Q+lgDgrWrzJsIjnzm8w7i2jtBA9qZKti/icH2HWQbIt5pUAH6EW+QYsW8Xn19yAO6e5ZLA2R7zOAMhxUOfrVKpJw66wEHAS4HH+KyrDkxgIcuxRKlhGMgJxbVs9fAux1ACgP1zlB/VV9UlKCSiAvQNKR/OqAbhdmAjB2s+KWttAH0ATzm+j12+xjhKAMjvWq9PVYxWcGQKcy1xug2HWIzb5rezjomN3pu6TLbU6nEvAcBKfVe+xERQK3Yu4wXsGMFQdRJweJ3yXEvtS+sdSOxyxnbG2xhWlABQ6/z57QgybI/7VitWibkjtFgsJA9166xsaR8Wz81av0AiSeWCP9Y5//UbTzkCVFuneUQG3fGxrWpxzdiQasV6LT0uQjLz6qpdnMD1Fp8zwv8q+nc//ZsLoYYSACoXad1C+HP+xTbnZFu0liD0deYU/Y0s6DEAbBSzHNRFtZ8UDS3naExlB9D5TXhmhDeheDduYhIB2C6CGtWTwOiBrg0tA1OcjkBHteCTXE6gBICOZ+HQKkwS2HdLUa04olLRX4B15zIe2QHncw0o2w5HC7Kr43GVHcCctRn/JCxvaL9AEtp7FbQKLw4sVDMdOEss7dvGYfOMwnsgOLoyusDDuEoAmKVEHKNeXtZ/Z5MZqs8nR5WQvKRVjFJ49ULNvzEteCkwsLaDiCk90At5GFtPBwDg3cAPIusu9mnWfSmTEXozskeEm5F7Lb63T+TobSZs42lsPRkA9Ms7ylJr3kdp75hsdOtmb3keE6nlOe12YM382/Zke5O56sUAoNtX8QVMla4LY1KAlqGrrZ23by4LvShirGDDyz63hr0UAFRPzkYHMTTXJtG40iXACOAfpMmxIRdiHksdc+Foz2NsfABQzYUDI5S4umCq9tPn5mc4jx6xXFW9uuJzIRdBBBhseG6wiigHY2x0ANAiFhsRyVR4XoNYOmIW1ZOsJ0aysJ8bHwo5eWnZtOHgAGNsZAAA1tIuyaYhV28bm8ygdc0ao+24nSk2jXN1It9ky7P/ggHG2bQAIGf80yKJYYZCchgXAMuazKBl8/1A428A1OcteSPDBgaAGG9ksfBeP0LjzGt6/RbmreYIWoU8o/WIG5JwkvHAuRYDlR/l+wKNswSAejzWvz9flYB3dZD47RYR8tghxPfFJcAS6vUXSpZst5AZUJsCk+uCDLQEgLrFOid2qtsXYwxVunmFsPxBqk5NnvmB3wZYn1uBxUJMSLaDNnzR+yBnjbXsAKoh6/SzbhpJVPfx5MDCm29qC/NsDlA5QOvGxrcs2R3e18bSuWRqkCg1a6wlAAzO72zerNoLIn8j9LXhlzK8Nnw7cKTnVux7vEqDA7+yGNwEbwOb+1hLABiY+1z2YMjf0r8ZkjslSWkyA1gGOM9j1eZt3oqrLLujDvMyqIHHWgLA3E0s9hUbb0/W4PvqZ4TkkpjyYnUB1lNREB/c4NzIVLT5LQc1zOmABh9vCQCzmKx6dN7LbuUz9LN8GcIOJDA6xlZINjS0bld202ONay51qrSs+up1eT60HFQJADPo0zfk0JBrr+s/VD+7L7CV2M6ZXhte4GE9jnM5SImwdfmds4FUH2+v7wBuBjb0NZcuJeNkLCH5k6y1yQxarsuTkmwS0sRFXb7jZBDdjbdXA8AjVQ01A291ZUyPEo5p6hGYhmFmRYBVHVuySX3H6i4GZqNXPtJ6AN2Pt9cCwH9TL59ta19+ObDenhQvzWcyAVgQuMbhGjxoLbtnGb3nkD/2TQ8FgDf1Tfc/ZdnUkbHqmEM2NslbdUuTV1/BuQ7nf7btYGyqvoJXb/VIAJiQY4lsPwdf29bybhEV6xVNBtA6Op3ucO472hQv1GVyjPNowwOAWKZ/zDQE4OM6p9B+BcF8CS37b8Q7wAVP1arGVcvouvzbRKChAeBpbTfNqgy2CjInnVtINeOJmnlPJmHaYW2ujHYUEMsuiw+800SggQFgQgghlUQSYNcRFtE7WMckDK1OTBfXqX1dm4iKVJPFB3r7QfVYAAgn+hAZx+feqsj35WxgSZMowJK6a3HRR1F9FynnTYsP+4PXVRl4zCUAZEqkAJCFiQktS3cXQqRf6FbvLJsqQB1zCQCZEjkAzOQBUb82CQJ81cH8Hq/cMCT3pxYfdIP3FZn7mEsAyJREAkD7teHKJr2bASl3tuXQqh+4aTaeZbPGXAJApiQWAJI0MQHe68AQ5ulKuwBguMWHPBBkReYccwkAmZJgAGi/R989dGfrQKiluC37VTUCrcsrQVZjzjGXAJApCQeAmdwiybgE1mleBwVUjw56IyCNBJYfMqDSrC9KAMiXDALAzPv087oRU/W0Vltgz/ZVPshG4eX9QVZj9vGWHUBvBgBfMlsDIefwI2JeGzqwJhv8pk693cM2IcQJAPd6HFMpBPIfAGSNN9dil5D8E/hkpPUabqm81DeoYY+lwcHXg62GfQCY5KunvgSAMAGgrX5+7wg2XeMj7XhtFLuFbwz2AT+y+OO/CLYS9gFA2NXTmMoOIFAA6Gdm+wO9ygvFFM3QB2syUh9HGx4c7AP2t/jjE0MthKMAICKmq3oYUwkAgQNAP+2B0Dbel4dUIlJ3IBsGbogCNrH840MzCgCo/90eLu98SwCIFwDa/va2KpEVirMCrtsXLMc6drCrQJtEw6hQC+EoALTf+a7naExlBxA5ALRpEx4SUJtwUxffnwrzWkCbmepy+2AfIA0Sdfl5iEVoG6tLvTkJJuOApSzHVAJAAgGgX3vtWQ5fFgNxpQmEGr3WRV7wy3T64zbSRBJt3xZwIV7EPXIsOLjuPEoASCsAtH3eMODP+HUumtcEANjKm48A8HnLPx5MlVW37r64X3Tsaoyp7AASDAD9vAseww+r1BlXjXnMZ9kkdEanPz7EchHGhVgEHesJ+OeXgxZQzD6mEgASDQBtn/1OFQR5DbcE6x1QX8C63DfYH7/L4o+/GkqJFVgpkO68lEgfX6XfoQSA9ANAv5fdzx16G27iYlwBbgOmd9SeBL5luRDBbgPEkoxwiFbb5zoVf5QAkE8A6Hf9/WBmAUBefjZsPJivOTkIhKihiSi6hESSSR8aYDzlCJBZAGhTKv5LLgFAxyzaBXXZd7Bkyb8sF+PDARdCasLHBrjqaUc+68z+xpQlAOQZANoUeKZlFACkCrEupw72x48hk3vRfls5m/xFHV7UEuoZV0AlAOQbAARLv4LQAUASmXW5ZrA/voqD9sNhwVZj9t3APlrrHxJRbflICQDZB4DTMwoAO3mV8QN+jx2/CbIScx/7osApgd1psTxHFmOQ+AHghIwCwBoWY329ygfsiD2bBVmNzosklls5UAJANUoAMAFk/FSQ8D+WH3JXqBLJQeayvYPEpm9KAKhGCQCKitv4694FDsCe/U0CiKabarvZLJpPSgCoRgkAbmT81qlaNvkMdvy3m3Ja34jKq17hhbw2rEIJANUoAcCNQEi1q3p9a9ryh9Q82oH1PTcUdUsJANUoAUABbrT4vo0wVdBdwBPYc5BJDC162g14kviUAFCNEgAUywT3NqYqwF7YMzVkhWA3SAOTFla8QTxKAKhGCQCKpYHolt0W2NhaFM20LH6PSRRtsriKOJQAUI0SABTLI+xGpkapbZ+jYplqvuWRAD4qBiKEZULHNs2GoI03NiW3JQAoli/l7tcROAc3XDGoYWFktA7iAE/SY53snEenvjZ10F3kaJ2jDSUAKJZ1OiuZbpHuNwcPcCY/Se1moMOcf2zZKdYtEtk/ZhqCyKs5OkIKJQCYGWs6j6UZSj0BXGA73PHTVLzYB0PsoCzt0+oeC9Y2maJmHb9wvCYlAJgZa7usxRpOtdpl6g/XFeeGVBN21IUlnuuheFN3IMkmT/sjY9Ux+2jGKgHAWAv3POzCoMBlkkySQu82mSBJTOBwS3XWOhWVY3wZmzpUrD3QsyFHCQDGWhfw96467WxcSvpzjw+/Pp8AywEXORSWrMIjKm+dTP6kTXJbxuabEgDMjDUXQ9S6nOPqwe+KW6RRZ6TJDClwEtslwnIzsGECc99QxxKKEgDMjHX/ozer8AT0+S8AljAZoVnZvRw0T3VDn0pbvzfCfIc6ltWuSs8HAFpXqjbHrE+5/uLbGBUMxPNap5/MVrcKwMLAdwP71UsJ80ny2YHmd1LEsukSAJjRyGbDMj6SYjfgB6kcHG4yQ/IZwNWE5VnVRJzXU2HUPvoZMSkBAL5msX4TXX832t8Mt+GH6XpduLTJDOm6snRdrsO9XXV7VZtD6NLogSgBACu9zit9V81JNt8XkzT6JXsV1uF67OCAfvUz+R2wlsW419K/kRI9HQBo1VjY1Fd8zfcAFwkgtCEOr6MyzA8sBpwcuKx4unrKL9VlIA89zqr0egDY13L9/Mv1S1GPA6ulqkpD3r4QvhA9Nks1lzpI0dKRnToxNZdzZOACp27p9QDwJ4sxPhXspakZ/BDIW+qMDK8NpXhmF9VICIl0kI1s/yLoWEbqzip1ejYAYG/Y81PfY2wf7I8Iy0tanju/yQiVXDs8glrxrcCmeqUUejdiQy8HgJMt1+7TvsfYPlj5gsXgAZcZ8FCoOaWPeoqUkOTVacDFFn+jJwMArf4bmySy1G0s5HOM7YN9OzCFuFwr7agmM4DNI5ichmptXjNxb8ATEg4Acotkw0U+x9d/sMNI540zh4136mh15ajAZcW+EEemnfrNrwSA7kVrbb8L1UVAbdGEUkq8oG2q0W3KatymnJjAbspp+3IJAEEr/9BEcziZOeBY0uQfYuNtMgNYPcGCnE51B+M6VW2WAFAdud1yoEs51oQEuIy0uSIlu7KqSBdX4ianN1Xp2ygBIKgQrzSlLW9CEqE3vu7CnBwsM+oIkU/T48wrpMMT3VRmlgBQDWBjB+3W40xoLK3EXicsT6m8UhbipP1MTs+L0I/f/1kdI0mqLsdekoDV6kPuc3Ace78JiYoV2NSQb6CJr8mEReoWNjaZAXwmUhAQtd8Vao65BIAwhXRXmEhvJhsWjGjT1adFKmHPTPULQ46PIMzxd6kgtBx7CQAdAD7p6Ls8PJYWfF1eGsCmy2eL8dx4Ta+w3mnSrBHYPYKj8TOuXItKABhUSEbK2m35uYmBZRHQvzuo0YyOoEYzMaW2Y9WCD9FlObdkqTPZ9hIA5o4kpB0Jr7wRQydy5iQ2shj4nRX66U+P0KcuzTLrhlvFOeY9JJIA59U+pNpLABhQNMZVrce3TCyAERYD/3MXSjU2skh1M6rnhJQl0xLQYyLcjNwPbO1xXiUHMOcOV2pTXCBHwwVMLIAtLAZ/c5eftaPYHBEWEcs4wmfbsfbnf16PICGRs+dXfFu1lQAwx63ZhQ6f4Wx9F7FMMuryDws7qtCFMTNkyTys3/AI/fkzZcOWdD2fAeZYdgDmf99dm9bo/lwY4vlV+QLX5RHL68cz9cscEieyZOr2GmP8IjH1QdvxdznXng8AtK5xxzt8jrL1XzTkc+zUuFKX5x18/gYBREn7M03dcBevWfH1Db16DIn4+P2fiUCvBwBgRUl445ZtTQqobHFdJru4ctMz9G4R7sqla+ugKmfoNk3AxyK06R7dSRzUN70cAIDtHHT39ec0kwqa0bS5rlrW4VgW0Ic6OaUsuh6TpHMuJH3quehsfevSiwGAlkrWdzxc5d7gO2nbNerrV5ctPIznfeKIQnh+q9ei82m2dz21Ew99zv9bCk7CvRoAaNXGyEvBNbJ7fI9JDct24L09jkt+jHcTR5oshqrPk3oUSqrTsVcCAC2DlVM9BXypDVnHpAhwucXEvh/giPJllQlrKpP1yzyjsSo1mh4AaG33D3NU0z9Q0jlKArcSao9dl/GBxrioSlTb+KylSPJqR5atrskGAFq1/Id4LuCSHMIXTMpot1pdJoVMaohUNXAd+SNHmxEmAxrqC3BVIPPXA0zqOJAFD56wAnaQbkTy43k1jMxG8dhS6SbVABCCo00O6BnIZmt9ZKRxz691/qFtuuog63tKEtVf4XpFejUATJceDZMTltZgEyKPfRng3Mh6e52QttHVTWao2IWtGWqvBYApwGdNbgA/sMxiR3+z6b39zaTDP0UuymSG3rzs52hn1UsB4JUcfSxmINcUlpP/kkmAttZcG6VjF18EuVaaz2SGB0k3nwHge6TDQ8DaJldUvcdGuedGkxCRRDjl7PdTYCmTGcDKwK88rIk3mWta3ZgpcGlufhVzxbLeXc7fK5rE0E4um0KnqtyYbKVXB4CFtebdV+XjYh7HfhFxmZLFNV9VtOssT22zQZCzmXoN+qjv3iUVIdIu1Yr38uxo/LjnOfyKeMgxaT3TJCy1AdBSyoUST27ta9n81F7bPTZFKfLBEJ8A4A78c4rnefyR8MiR8qgc8zuVcPCWPMIkjpYVn1Kz9qFPFX+HmMwQZyB1CAr1QxnqeT73ExYRtl3ZNBkp6rFcpKdjild0A7BGl9LOt3ejJJMKqlZ8bGC14v0C7OamBJrLvXpLltUxrxbAcg4abrKqglLVl06STw9nakgqV6K7BlYrnhZiF0jLis43/9IrZWt3pawAfmm5cC9nehW2np7vztHKwmM0eZjVD18A1o9QFCWBZvNA89vGc4Jvr+SUe0LhaHEviD2PXkTVin8WuCw6uJ4BLT8E13O4KMcjnq+to63XeZ8PubBCx4auo1RENCRXxtAzAC5xMPY+VaQ+FFgi9BySBtjDwQLfn+M1WW5ogkpkw0Mi2+QtI76gnrF4018rUnbSRBZj/Fmgrba2nWDCuNhzaSpiEKJGISF5QRuF5o18e1OX1WKNOzukwQc37B57Lk1C+zZODuy6PNOOLPpWmVYASq4ysXFIFlSvQmwRF501Ys8nd1Su/OBAUlbtiATbmib/W6rzY489O4CdHfbGBzGzbCJaq/AgYRHJtR1MerufKTXns1fs8WeJw5prKTNeJPZ8MlTl+Q1hkR3bGLlZMIkB7GMxr5Vijz9LROjAoRz39bmUCmfcr2BzLXZeytlx6luxPxx77FnjWH5J3mglCHQ2QnHRsdgNf5XqQZMwtCzj6hY4nRR7/E24FrzX8Reua3vuJqNlx3cR3o5sdA7lztg5FH0w9vizR+vLpzr88km14Qqmx9HGFtv+izoFMSKZtoDJAGBpC3m3B2OPvzEABzr+Ij7ROGWViqg11bcjGJFekaJ8m0f7urGxx98oVATRJVO1Hrv5/dazy3GJdkJIsrEjm4tr76Sac5acwaqx59AoVHH3fk8FJ8lmoDNu031Rd27Z2JG1A5xhMfdrYo+/yVeDPhRmnlYRi0btBlSOy0UHWze8qX730U1bLAOmlCHX5WOx59D0LjRf9ehy3/shkzkqx3VMYDkuYUJK5bt1ECUeS/HSu5v2IkkOYE+P4hPTdPu3rMmMNjkuFx2V3SC9G9ubBuAg4bxn7Dn0BMAh+GWKOu6slpGiUgjZ7XYmqVPy/KY5rc42rk6Pp1jK3FiA4/DPdFWgSU6nTyv4do6Q4OtT/cKlTUNQtyJpHrNh99jz6Dm0Rz0UUj/wfWB45Dm/X8/4oVe808kAAAPWSURBVLf6aLBpVA2FHp0us1yXu1J7QfQMwNcCC1KibwspE/2MbzVifdNvIjZowN+JwxMqV924BJceY2zZKvY8ehpNfoWubmvnAc0ZSG5ie5WQ6vpsDLxbdhjASK1Eu96iIMUFb+hRK4vy3W7R4ijbl8eE2PMotB7mlsArpMN03abfpVvnCVrRKO2vF6hlluQX/qxFTuJzmBKX+7baasCV8uul6i8hgA+oqkzBTkTlI6bBAFs72jEeEnsuhX6IWYS+YQvdq+9mW75bFWA3Rx2mN/echVdOAKMin59zQcp3z0xBfdc3wOGOEsaTxdo+9nwKgyCFPBEz5znwu15QT1YXo3EO123/2HMqdCdtLZG/7Abm7IRsvBml9CdoXsMVF8SeU6EG0vYbwcQydW5tchZbj4GiOOyKO4v1XOYAmzl+I+SO/ED2b1JCC1hF/fhcJ0mHxp5bwV11nRTblEAwC8mVfLgBNf3f9VAUNiWWMWnBfx34thba702jT69QV8xQQXofCwffTkwDdoo9x4JntN7+ysglxSldDUrH3yoZmJkc5VHrsE9s62PPsxDeC24f3RX0esJwmnbKbZVStxswTF2M/ut5/gfFnmshIpL00TfMrYGtsTsh29xzgE9rh2AoHgW+GatuAFhL5/tQgLlK4D8sxjwLaSeYttUk020BA8KrapZ6rApWzvYmBvaOEJweVi2GrX2ZrwIri8iGBjtbsY5ujz9F3KNQqXVXOhAPAs7Wrr6JFoqyUqh0D3C1/rhGqfjHoFtv4FMRREDb35ZiI36+tkPLzmQdOUpV8CpYRN2IRdLsAN3WX6P2YbGuRD9RvvsF28rDIaIwLBLRkkFW6a7R+t8u2ooqwWNT3dpav0WBDSMYfFZB2pyf0i7Nf6tngI32ni+eAzYoX/1Ctsj1HfC32L+kDPkLsHzs51couCpyGmNpbtEr9Olxa77y1Ss0Cj1iyNa7MHdEPaoU+BQa3wA1vkSAObgKWC728ykUggBsp/f4vY7siEaVr12h51DPwBN7tNRZ8iE/llqO2M+hUEhBJcl1q2zKSb7Le0H1qFCoo6D8s4RKnF0zIbaLU6GQi2TWhQ0JBFPVe2Hj2OtaKGQFsJLmCGJ4DtrypNY+LBN7HQuFrNEa/RHqYJSykKo0SV2ivQeNFzctFGLdHOyiRwSplY/Nc9p49QmR+i5fiUIh7M5gXeArmll/MpDp6jhtolozJVGSQqHnETchPS4cqK28v9aW5mcqJhVfUzmvW4CL1Yl4T2ALYPGeX+BCoQGaCUO0S3FV/f/S8u+xx1YoFAqFQqFQMAPw/3DWVtb13KwPAAAAAElFTkSuQmCC'))
-    try {
-        $markImage = [System.Windows.Media.Imaging.BitmapFrame]::Create($markStream,
-            [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
-            [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
-    } finally { $markStream.Dispose() }
-    $senderIcon = $window.Resources['SenderIcon'].Clone()
-    foreach ($drawing in $senderIcon.Drawing.Children) {
-        if ($drawing -is [System.Windows.Media.ImageDrawing]) { $drawing.ImageSource = $markImage }
-    }
-    $window.Resources['SenderIcon'] = $senderIcon
-    $window.FindName('AppIcon').Source = $senderIcon
-    $window.Icon = $senderIcon
-    $ui = @{}
-    foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
-        $ui[$name] = $window.FindName($name)
-    }
-    $today = Get-Date
-    $defaults = Get-DefaultSchedule $today
-    $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
-    $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
-    $ui.DayBox.Text = $defaults.DayText
-    $ui.TimeBox.Text = $defaults.TimeText
-    $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
-    $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
+        $reader = [System.Xml.XmlNodeReader]::new($markup)
+        $window = [System.Windows.Markup.XamlReader]::Load($reader)
+        $reader.Close()
+        $markStream = [IO.MemoryStream]::new([Convert]::FromBase64String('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'))
+        try {
+            $markImage = [System.Windows.Media.Imaging.BitmapFrame]::Create($markStream,
+                [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
+                [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        } finally { $markStream.Dispose() }
+        $senderIcon = $window.Resources['SenderIcon'].Clone()
+        foreach ($drawing in $senderIcon.Drawing.Children) {
+            if ($drawing -is [System.Windows.Media.ImageDrawing]) { $drawing.ImageSource = $markImage }
+        }
+        $window.Resources['SenderIcon'] = $senderIcon
+        $window.FindName('AppIcon').Source = $senderIcon
+        $window.Icon = $senderIcon
+        $ui = @{}
+        foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
+            $ui[$name] = $window.FindName($name)
+        }
+        $today = Get-Date
+        $defaults = Get-DefaultSchedule $today
+        $state.Defaults = $defaults
+        $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
+        $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
+        $ui.DayBox.Text = $defaults.DayText
+        $ui.TimeBox.Text = $defaults.TimeText
+        $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
+        $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
 
-    $ui.StartButton.Content = '读取额度中…'
-    $ui.StartButton.IsEnabled = $false
-    $ui.StatusTitle.Text = '后台读取额度中'
-    $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
-    $ui.Progress.IsIndeterminate = $true
+        $ui.StartButton.Content = '读取额度中…'
+        $ui.StartButton.IsEnabled = $false
+        $ui.StatusTitle.Text = '后台读取额度中'
+        $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
+        $ui.Progress.IsIndeterminate = $true
 
-    if ($PreviewPath) {
-        $surface = $window.Content
-        $surface.Measure([System.Windows.Size]::new(680, 650))
-        $surface.Arrange([System.Windows.Rect]::new(0, 0, 680, 650))
-        $surface.UpdateLayout()
-        $bitmap = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(680, 650, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
-        $bitmap.Render($surface)
-        $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
-        $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-        $stream = [System.IO.File]::Create($PreviewPath)
-        try { $encoder.Save($stream) } finally { $stream.Dispose() }
-        return 0
-    }
+        if ($PreviewPath) {
+            $surface = $window.Content
+            $surface.Measure([System.Windows.Size]::new(680, 650))
+            $surface.Arrange([System.Windows.Rect]::new(0, 0, 680, 650))
+            $surface.UpdateLayout()
+            $bitmap = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(680, 650, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+            $bitmap.Render($surface)
+            $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
+            $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+            $stream = [System.IO.File]::Create($PreviewPath)
+            try { $encoder.Save($stream) } finally { $stream.Dispose() }
+            return 0
+        }
 
-    $logPath = $log
-    $runIdentifier = $runId
-    $log = $logPath
-    $runId = $runIdentifier
-    $state = @{
-        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults; UserEdited = $false
-        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
-        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
-        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
-        ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
-        WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
-    }
-    $window.Tag = $state
-    $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-UI', 'Invoke-Send')) {
-        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
-    }
-    $workerScript = @'
+        $window.Tag = $state
+        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-UI', 'Invoke-Send')) {
+            'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+        }
+        $workerScript = @'
 param([string]$LogPath, [string]$RunIdentifier)
 $ErrorActionPreference = 'Stop'
 $MAX_ATTEMPTS = 2
@@ -621,208 +779,191 @@ try {
     [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' + $_.Exception.Message }
 }
 '@
-    $timer = [System.Windows.Threading.DispatcherTimer]::new()
-    $timer.Interval = [timespan]::FromMilliseconds(150)
-    $state.ApplyQuota = {
-        param($Quota)
-        $readAt = Get-Date
-        $state.Defaults = & $state.CreateDefault $readAt $Quota
-        $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
-        $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
-        $state.Phase = 'Idle'
-        $ui.TimeHint.Text = $state.Defaults.Message
-        if (-not $state.UserEdited) {
-            $ui.DayBox.Text = $state.Defaults.DayText
-            $ui.TimeBox.Text = $state.Defaults.TimeText
-        }
-        $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
-                             elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
-                             else { '请填写计划发送时间' }
-        $ui.StatusTitle.Text = '等待设置时间'
-        $ui.StatusDetail.Text = if ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
-        $ui.Progress.IsIndeterminate = $false
-        $ui.Progress.Value = 0
-        $ui.StartButton.Content = '开始倒计时'
-        $ui.StartButton.IsEnabled = $true
-    }.GetNewClosure()
-    foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
-        $box.Add_TextChanged({
-            if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
-        }.GetNewClosure())
-    }
-    $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Get-CodexQuota')) {
-        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
-    }
-    $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
-    $window.Add_Loaded({
-        if ($state.Phase -ne 'Loading' -or $state.QuotaWorker) { return }
-        try {
-            $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-            $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
-            $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-            $state.QuotaRunspace.Open()
-            $state.QuotaWorker = [PowerShell]::Create()
-            $state.QuotaWorker.Runspace = $state.QuotaRunspace
-            [void]$state.QuotaWorker.AddScript($quotaScript)
-            $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
-        } catch {
-            & $state.ApplyQuota $null
-        }
-    }.GetNewClosure())
-
-    $state.Finish = {
-        param([int]$Code, [string]$Message, [bool]$Invoked = $false)
-        $state.ExitCode = $Code
-        $state.Phase = 'Done'
-        $ui.Progress.IsIndeterminate = $false
-        $ui.Progress.Value = 100
-        $ui.Countdown.Text = ''
-        $complete = ($Code -eq 0 -or $Invoked)
-        $ui.StatusTitle.Text = if ($complete) { '✓  本次任务已结束' } else { '本次任务已停止' }
-        $ui.StatusTitle.Foreground = if ($complete) { '#96DCC1' } else { '#E2BF80' }
-        $ui.StatusDetail.Text = if ($Invoked) { '发送操作已执行，本次任务已结束。' } else { $Message }
-        $ui.StatusDetail.Foreground = '#D2DCE7'
-        $ui.StartButton.Content = '关闭窗口'
-        $ui.StartButton.IsEnabled = $true
-        $ui.CancelButton.Visibility = [System.Windows.Visibility]::Collapsed
-        [System.Windows.Controls.Grid]::SetColumnSpan($ui.StartButton, 3)
-        & $state.WriteLog ('结束：Code=' + $Code + '；' + $Message)
-        $timer.Stop()
-    }.GetNewClosure()
-
-    $ui.StartButton.Add_Click({
-        if ($state.Phase -eq 'Done') { $window.Close(); return }
-        if ($state.Phase -eq 'Waiting') {
+        $timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [timespan]::FromMilliseconds(50)
+        $state.ApplyQuota = {
+            param($Quota)
+            $readAt = Get-Date
+            $state.Defaults = & $state.CreateDefault $readAt $Quota
+            $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
+            $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
             $state.Phase = 'Idle'
-            $state.Target = $null
-            $ui.DayBox.IsEnabled = $true
-            $ui.TimeBox.IsEnabled = $true
-            $ui.StartButton.Content = '开始倒计时'
+            $ui.TimeHint.Text = $state.Defaults.Message
+            if (-not $state.UserEdited) {
+                $ui.DayBox.Text = $state.Defaults.DayText
+                $ui.TimeBox.Text = $state.Defaults.TimeText
+            }
+            $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
+                                 elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
+                                 else { '请填写计划发送时间' }
+            $ui.StatusTitle.Text = '等待设置时间'
+            $ui.StatusDetail.Text = if ($Quota.Source -eq 'Local') { '已从本机近期额度事件读取；确认时间后即可开始。' } elseif ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
+            $timer.Interval = [timespan]::FromMilliseconds(150)
+            $ui.Progress.IsIndeterminate = $false
             $ui.Progress.Value = 0
-            $ui.Countdown.Text = '00:00:00'
-            $ui.StatusTitle.Text = '重新填写时间'
-            $ui.TargetText.Text = '原计划已撤销，请修改后重新开始。'
-            $ui.StatusDetail.Text = '输入值已保留；未重新开始前不会发送。'
-            $ui.ErrorText.Text = ' '
-            & $state.WriteLog '原倒计时已撤销，返回填写。'
-            $ui.TimeBox.Focus() | Out-Null
-            return
-        }
-        if ($state.Phase -ne 'Idle') { return }
-        $ui.ErrorText.Text = ' '
-        try {
-            $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults
-            if ($schedule.NeedsTomorrow) {
-                $answer = [System.Windows.MessageBox]::Show($window,
-                    ('今天该时刻已过。改为明天 {0:yyyy-MM-dd HH:mm}？' -f $schedule.Target),
-                    '确认日期', [System.Windows.MessageBoxButton]::YesNo,
-                    [System.Windows.MessageBoxImage]::Question, [System.Windows.MessageBoxResult]::Yes)
-                if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
-            }
-            $state.Target = $schedule.Target
-            $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
-            $state.Phase = 'Waiting'
-            $ui.DayBox.IsEnabled = $false
-            $ui.TimeBox.IsEnabled = $false
+            $ui.StartButton.Content = '开始倒计时'
             $ui.StartButton.IsEnabled = $true
-            $ui.StartButton.Content = '重新填写'
-            $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
-            $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
-            $ui.StatusDetail.Text = '请保持 Codex 打开、电脑唤醒且屏幕解锁。'
-            & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
-        } catch {
-            $ui.ErrorText.Text = $_.Exception.Message
+        }.GetNewClosure()
+        foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
+            $box.Add_TextChanged({
+                if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
+            }.GetNewClosure())
         }
-    }.GetNewClosure())
-    $ui.CancelButton.Add_Click({
-        if ($state.Phase -ne 'Running') { $window.Close() }
-    }.GetNewClosure())
-    $window.Add_Closing({
-        param($sender, $eventArgs)
-        if ($state.Phase -eq 'Running') {
-            $eventArgs.Cancel = $true
-            $ui.StatusDetail.Text = '正在确认发送结果，请稍候；完成后即可关闭。'
-            return
-        }
-        if ($state.Phase -eq 'Waiting') { & $state.WriteLog '计划已取消，本次未发送。' }
-        $timer.Stop()
-    }.GetNewClosure())
-    $timer.Add_Tick({
-        try {
-            if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
-                try {
-                    $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
-                    $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
-                    & $state.ApplyQuota $quotaResult
-                } catch {
-                    & $state.ApplyQuota $null
-                } finally {
-                    $state.QuotaWorker.Dispose()
-                    $state.QuotaRunspace.Dispose()
-                    $state.QuotaWorker = $null
-                    $state.QuotaRunspace = $null
-                    $state.QuotaAsync = $null
-                }
-            } elseif ($state.Phase -eq 'Waiting') {
-                $remaining = ($state.Target - (Get-Date)).TotalSeconds
-                if ($remaining -gt 0) {
-                    $wholeSeconds = [int][math]::Ceiling($remaining)
-                    $ui.Countdown.Text = '{0:00}:{1:00}:{2:00}' -f [math]::Floor($wholeSeconds / 3600), [math]::Floor(($wholeSeconds % 3600) / 60), ($wholeSeconds % 60)
-                    $ui.Progress.Value = [math]::Min(100, [math]::Max(0, 100 * (1 - $remaining / $state.Total)))
-                } else {
-                    if ((-$remaining) -gt 60) {
-                        & $state.Finish 2 '已错过目标时间超过 60 秒，取消本次发送；请重新设置。'
-                        return
-                    }
-                    $state.Phase = 'Running'
-                    $ui.CancelButton.IsEnabled = $false
-                    $ui.StartButton.IsEnabled = $false
-                    $ui.StartButton.Content = '正在确认…'
-                    $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
-                    $ui.Countdown.Text = ''
-                    $ui.Progress.IsIndeterminate = $true
-                    $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
-                    $state.Runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-                    $state.Runspace.ApartmentState = [Threading.ApartmentState]::STA
-                    $state.Runspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-                    $state.Runspace.Open()
-                    $state.Worker = [PowerShell]::Create()
-                    $state.Worker.Runspace = $state.Runspace
-                    [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier)
-                    $state.Async = $state.Worker.BeginInvoke()
-                }
-            } elseif ($state.Phase -eq 'Running') {
-                $information = $state.Worker.Streams.Information
-                while ($state.InformationCount -lt $information.Count) {
-                    $data = $information[$state.InformationCount].MessageData
-                    $state.InformationCount++
-                    $message = if ($data.PSObject.Properties['Message']) { [string]$data.Message } else { [string]$data }
-                    if (-not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
-                }
-                if ($state.Async.IsCompleted) {
-                    try {
-                        $result = @($state.Worker.EndInvoke($state.Async))
-                        $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
-                        if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
-                        & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
-                    } finally {
-                        $state.Worker.Dispose()
-                        $state.Runspace.Dispose()
-                        $state.Worker = $null
-                        $state.Runspace = $null
-                    }
-                }
+        $state.Finish = {
+            param([int]$Code, [string]$Message, [bool]$Invoked = $false)
+            $state.ExitCode = $Code
+            $state.Phase = 'Done'
+            $ui.Progress.IsIndeterminate = $false
+            $ui.Progress.Value = 100
+            $ui.Countdown.Text = ''
+            $complete = ($Code -eq 0 -or $Invoked)
+            $ui.StatusTitle.Text = if ($complete) { '✓  本次任务已结束' } else { '本次任务已停止' }
+            $ui.StatusTitle.Foreground = if ($complete) { '#96DCC1' } else { '#E2BF80' }
+            $ui.StatusDetail.Text = if ($Invoked) { '发送操作已执行，本次任务已结束。' } else { $Message }
+            $ui.StatusDetail.Foreground = '#D2DCE7'
+            $ui.StartButton.Content = '关闭窗口'
+            $ui.StartButton.IsEnabled = $true
+            $ui.CancelButton.Visibility = [System.Windows.Visibility]::Collapsed
+            [System.Windows.Controls.Grid]::SetColumnSpan($ui.StartButton, 3)
+            & $state.WriteLog ('结束：Code=' + $Code + '；' + $Message)
+            $timer.Stop()
+        }.GetNewClosure()
+
+        $ui.StartButton.Add_Click({
+            if ($state.Phase -eq 'Done') { $window.Close(); return }
+            if ($state.Phase -eq 'Waiting') {
+                $state.Phase = 'Idle'
+                $state.Target = $null
+                $ui.DayBox.IsEnabled = $true
+                $ui.TimeBox.IsEnabled = $true
+                $ui.StartButton.Content = '开始倒计时'
+                $ui.Progress.Value = 0
+                $ui.Countdown.Text = '00:00:00'
+                $ui.StatusTitle.Text = '重新填写时间'
+                $ui.TargetText.Text = '原计划已撤销，请修改后重新开始。'
+                $ui.StatusDetail.Text = '输入值已保留；未重新开始前不会发送。'
+                $ui.ErrorText.Text = ' '
+                & $state.WriteLog '原倒计时已撤销，返回填写。'
+                $ui.TimeBox.Focus() | Out-Null
+                return
             }
-        } catch {
-            if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
-            if ($null -ne $state.Runspace) { $state.Runspace.Dispose(); $state.Runspace = $null }
-            & $state.Finish 1 ('任务已停止，请检查目标聊天和日志。' + $_.Exception.Message)
-        }
-    }.GetNewClosure())
-    $timer.Start()
-    try { [void]$window.ShowDialog() }
-    finally {
-        $timer.Stop()
+            if ($state.Phase -ne 'Idle') { return }
+            $ui.ErrorText.Text = ' '
+            try {
+                $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults
+                if ($schedule.NeedsTomorrow) {
+                    $answer = [System.Windows.MessageBox]::Show($window,
+                        ('今天该时刻已过。改为明天 {0:yyyy-MM-dd HH:mm}？' -f $schedule.Target),
+                        '确认日期', [System.Windows.MessageBoxButton]::YesNo,
+                        [System.Windows.MessageBoxImage]::Question, [System.Windows.MessageBoxResult]::Yes)
+                    if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
+                }
+                $state.Target = $schedule.Target
+                $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
+                $state.Phase = 'Waiting'
+                $ui.DayBox.IsEnabled = $false
+                $ui.TimeBox.IsEnabled = $false
+                $ui.StartButton.IsEnabled = $true
+                $ui.StartButton.Content = '重新填写'
+                $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
+                $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+                $ui.StatusDetail.Text = '请保持 Codex 打开、电脑唤醒且屏幕解锁。'
+                & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
+            } catch {
+                $ui.ErrorText.Text = $_.Exception.Message
+            }
+        }.GetNewClosure())
+        $ui.CancelButton.Add_Click({
+            if ($state.Phase -ne 'Running') { $window.Close() }
+        }.GetNewClosure())
+        $window.Add_Closing({
+            param($sender, $eventArgs)
+            if ($state.Phase -eq 'Running') {
+                $eventArgs.Cancel = $true
+                $ui.StatusDetail.Text = '正在确认发送结果，请稍候；完成后即可关闭。'
+                return
+            }
+            if ($state.Phase -eq 'Waiting') { & $state.WriteLog '计划已取消，本次未发送。' }
+            $timer.Stop()
+        }.GetNewClosure())
+        $timer.Add_Tick({
+            try {
+                if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
+                    try {
+                        $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
+                        $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
+                        & $state.ApplyQuota $quotaResult
+                    } catch {
+                        & $state.ApplyQuota $null
+                    } finally {
+                        $state.QuotaWorker.Dispose()
+                        $state.QuotaRunspace.Dispose()
+                        $state.QuotaWorker = $null
+                        $state.QuotaRunspace = $null
+                        $state.QuotaAsync = $null
+                    }
+                } elseif ($state.Phase -eq 'Waiting') {
+                    $remaining = ($state.Target - (Get-Date)).TotalSeconds
+                    if ($remaining -gt 0) {
+                        $wholeSeconds = [int][math]::Ceiling($remaining)
+                        $ui.Countdown.Text = '{0:00}:{1:00}:{2:00}' -f [math]::Floor($wholeSeconds / 3600), [math]::Floor(($wholeSeconds % 3600) / 60), ($wholeSeconds % 60)
+                        $ui.Progress.Value = [math]::Min(100, [math]::Max(0, 100 * (1 - $remaining / $state.Total)))
+                    } else {
+                        if ((-$remaining) -gt 60) {
+                            & $state.Finish 2 '已错过目标时间超过 60 秒，取消本次发送；请重新设置。'
+                            return
+                        }
+                        $state.Phase = 'Running'
+                        $ui.CancelButton.IsEnabled = $false
+                        $ui.StartButton.IsEnabled = $false
+                        $ui.StartButton.Content = '正在确认…'
+                        $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
+                        $ui.Countdown.Text = ''
+                        $ui.Progress.IsIndeterminate = $true
+                        $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
+                        $state.Runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+                        $state.Runspace.ApartmentState = [Threading.ApartmentState]::STA
+                        $state.Runspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+                        $state.Runspace.Open()
+                        $state.Worker = [PowerShell]::Create()
+                        $state.Worker.Runspace = $state.Runspace
+                        [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier)
+                        $state.Async = $state.Worker.BeginInvoke()
+                    }
+                } elseif ($state.Phase -eq 'Running') {
+                    $information = $state.Worker.Streams.Information
+                    while ($state.InformationCount -lt $information.Count) {
+                        $data = $information[$state.InformationCount].MessageData
+                        $state.InformationCount++
+                        $message = if ($data.PSObject.Properties['Message']) { [string]$data.Message } else { [string]$data }
+                        if (-not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
+                    }
+                    if ($state.Async.IsCompleted) {
+                        try {
+                            $result = @($state.Worker.EndInvoke($state.Async))
+                            $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
+                            if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
+                            & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
+                        } finally {
+                            $state.Worker.Dispose()
+                            $state.Runspace.Dispose()
+                            $state.Worker = $null
+                            $state.Runspace = $null
+                        }
+                    }
+                }
+            } catch {
+                if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
+                if ($null -ne $state.Runspace) { $state.Runspace.Dispose(); $state.Runspace = $null }
+                & $state.Finish 1 ('任务已停止，请检查目标聊天和日志。' + $_.Exception.Message)
+            }
+        }.GetNewClosure())
+        if (-not $state.QuotaAsync) { & $state.ApplyQuota $null }
+        $timer.Start()
+        [void]$window.ShowDialog()
+        return [int]$state.ExitCode
+    } finally {
+        if ($timer) { $timer.Stop() }
         if ($state.QuotaWorker) {
             try {
                 if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }
@@ -832,7 +973,6 @@ try {
             }
         } elseif ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
     }
-    return [int]$state.ExitCode
 }
 
 $consolePreview = ($env:CX_DRYRUN -eq '1')

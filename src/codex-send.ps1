@@ -132,7 +132,142 @@ function Select-QuotaWindow($Result) {
     } catch { return $null }
     return [pscustomobject]@{ ResetAt = $reset; Label = $label }
 }
+function Read-LocalQuotaTail([string]$Path) {
+    $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try {
+        $length = $stream.Length
+        $offset = [math]::Max(0, $length - 131072)
+        [void]$stream.Seek($offset, [IO.SeekOrigin]::Begin)
+        $buffer = [byte[]]::new([int]($length - $offset))
+        $count = 0
+        while ($count -lt $buffer.Length) {
+            $read = $stream.Read($buffer, $count, $buffer.Length - $count)
+            if ($read -eq 0) { break }
+            $count += $read
+        }
+        if ($count -eq 0) { return $null }
+        $first = if ($offset -gt 0) { [Array]::IndexOf($buffer, [byte]10, 0, $count) + 1 } else { 0 }
+        $last = [Array]::LastIndexOf($buffer, [byte]10, $count - 1, $count)
+        if ($last -lt $first) { return $null }
+        if ($last -ne $count - 1) { return [pscustomobject]@{ ObservedAt = $null; Limits = $null } }
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, $first, $last - $first + 1)
+        $lines = $text.Split([char]10)
+        for ($i = $lines.Length - 1; $i -ge 0; $i--) {
+            if (-not $lines[$i].Contains('"rate_limits"') -or -not $lines[$i].Contains('token_count')) { continue }
+            try { $record = $lines[$i] | ConvertFrom-Json } catch { return [pscustomobject]@{ ObservedAt = $null; Limits = $null } }
+            if ($record.type -ne 'event_msg' -or $record.payload.type -ne 'token_count') { continue }
+            $limits = $record.payload.rate_limits
+            if ($null -eq $limits) { $limits = $record.payload.info.rate_limits }
+            if ($null -eq $limits) { continue }
+            $limitId = if ($limits.PSObject.Properties['limitId']) { $limits.limitId } else { $limits.limit_id }
+            if ($limitId -notin @($null, '', 'codex')) { continue }
+            $observed = [DateTimeOffset]::MinValue
+            if ([string]$record.timestamp -notmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+                -not [DateTimeOffset]::TryParse([string]$record.timestamp, [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref]$observed)) {
+                return [pscustomobject]@{ ObservedAt = $null; Limits = $null }
+            }
+            return [pscustomobject]@{ ObservedAt = $observed; Limits = $limits }
+        }
+        return $null
+    } finally { $stream.Dispose() }
+}
+function Select-LocalQuota($Record, [DateTimeOffset]$Now, [DateTimeOffset]$NotBefore) {
+    if ($null -eq $Record -or $Record.ObservedAt -isnot [DateTimeOffset]) { return $null }
+    $age = ($Now - $Record.ObservedAt).TotalSeconds
+    if ($age -lt 0 -or $age -gt 60 -or $Record.ObservedAt -lt $NotBefore) { return $null }
+    $limits = $Record.Limits
+    if ($null -eq $limits) { return $null }
+    $limitId = if ($limits.PSObject.Properties['limitId']) { $limits.limitId } else { $limits.limit_id }
+    if ($limitId -notin @($null, '', 'codex')) { return $null }
+    $windows = @()
+    foreach ($name in @('primary', 'secondary')) {
+        $window = $limits.$name
+        if ($null -eq $window) { return $null }
+        $windows += [pscustomobject]@{
+            windowDurationMins = $(if ($window.PSObject.Properties['windowDurationMins']) { $window.windowDurationMins } else { $window.window_minutes })
+            usedPercent = $(if ($window.PSObject.Properties['usedPercent']) { $window.usedPercent } else { $window.used_percent })
+            resetsAt = $(if ($window.PSObject.Properties['resetsAt']) { $window.resetsAt } else { $window.resets_at })
+        }
+    }
+    if (@($windows | Where-Object windowDurationMins -eq 300).Count -ne 1 -or
+        @($windows | Where-Object windowDurationMins -eq 10080).Count -ne 1) { return $null }
+    try {
+        foreach ($window in $windows) {
+            if ($window.usedPercent -isnot [ValueType] -or $window.usedPercent -is [bool] -or
+                $window.resetsAt -isnot [ValueType] -or $window.resetsAt -is [bool]) { return $null }
+            $used = [double]$window.usedPercent
+            if ([double]::IsNaN($used) -or [double]::IsInfinity($used) -or $used -lt 0 -or $used -gt 100) { return $null }
+            $epoch = [double]$window.resetsAt
+            if ([double]::IsNaN($epoch) -or [double]::IsInfinity($epoch) -or $epoch -le 0 -or $epoch -ne [math]::Floor($epoch)) { return $null }
+            $reset = [DateTimeOffset]::FromUnixTimeSeconds([long]$window.resetsAt)
+            if ($reset -gt $Record.ObservedAt.AddMinutes([double]$window.windowDurationMins + 1)) { return $null }
+            if ($window.windowDurationMins -eq 10080 -and $reset -le $Now) { return $null }
+        }
+        $quota = Select-QuotaWindow ([pscustomobject]@{
+            rateLimits = [pscustomobject]@{ limitId = 'codex'; primary = $windows[0]; secondary = $windows[1] }
+        })
+        if ($null -eq $quota -or $quota.ResetAt -le $Now.LocalDateTime) { return $null }
+        $quota | Add-Member NoteProperty Source 'Local'
+        $quota | Add-Member NoteProperty ObservedAt $Record.ObservedAt
+        return $quota
+    } catch { return $null }
+}
+function Get-LocalCodexQuota([string]$HomePath = '', [DateTimeOffset]$Now = [DateTimeOffset]::Now) {
+    try {
+        if (-not $HomePath) {
+            $profilePath = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+            $HomePath = if ($env:CODEX_HOME) { [Environment]::ExpandEnvironmentVariables($env:CODEX_HOME.Trim().Trim('"')) } else { Join-Path $profilePath '.codex' }
+            if ($HomePath -eq '~' -or $HomePath.StartsWith('~\') -or $HomePath.StartsWith('~/')) { $HomePath = $profilePath + $HomePath.Substring(1) }
+        }
+        $HomePath = [IO.Path]::GetFullPath($HomePath)
+        if ($HomePath.StartsWith('\\')) { return $null }
+        # Only credential-file metadata is read; never open or copy its contents.
+        $auth = [IO.FileInfo]::new((Join-Path $HomePath 'auth.json'))
+        if (-not $auth.Exists) { return $null }
+        $notBefore = [DateTimeOffset]::new($auth.LastWriteTimeUtc)
+        $root = [IO.DirectoryInfo]::new((Join-Path $HomePath 'sessions'))
+        if (-not $root.Exists -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+        $pending.Push($root)
+        $files = [Collections.Generic.List[IO.FileInfo]]::new()
+        while ($pending.Count) {
+            if ($clock.ElapsedMilliseconds -gt 250) { return $null }
+            $directory = $pending.Pop()
+            foreach ($file in $directory.EnumerateFiles('rollout-*.jsonl')) {
+                if ($clock.ElapsedMilliseconds -gt 250) { return $null }
+                if (-not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $file.LastWriteTimeUtc -ge $Now.UtcDateTime.AddSeconds(-60)) {
+                    $files.Add($file)
+                    if ($files.Count -gt 8) { return $null }
+                }
+            }
+            foreach ($child in $directory.EnumerateDirectories()) {
+                if (-not ($child.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $pending.Push($child) }
+            }
+        }
+        $latest = $null
+        foreach ($file in $files) {
+            $record = Read-LocalQuotaTail $file.FullName
+            if ($null -eq $record) { continue }
+            if ($null -eq $record.ObservedAt) { return $null }
+            if ($null -eq $latest -or $record.ObservedAt -gt $latest.ObservedAt) { $latest = $record }
+            elseif ($record.ObservedAt -eq $latest.ObservedAt) {
+                $oldQuota = Select-LocalQuota $latest $Now $notBefore
+                $newQuota = Select-LocalQuota $record $Now $notBefore
+                if ($null -eq $oldQuota -or $null -eq $newQuota -or $oldQuota.Label -ne $newQuota.Label -or $oldQuota.ResetAt -ne $newQuota.ResetAt) { return $null }
+            }
+        }
+        $auth.Refresh()
+        if (-not $auth.Exists -or $auth.LastWriteTimeUtc -ne $notBefore.UtcDateTime) { return $null }
+        return Select-LocalQuota $latest $Now $notBefore
+    } catch { return $null }
+}
+
 function Get-CodexQuota {
+    $local = Get-LocalCodexQuota
+    if ($null -ne $local) { return $local }
     try {
         $cli = Get-CodexCliPath
         if (-not $cli) { return $null }

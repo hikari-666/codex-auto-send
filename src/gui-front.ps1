@@ -1,6 +1,40 @@
 ﻿function Show-SenderWindow([string]$PreviewPath = '') {
-    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-    [xml]$markup = @'
+    $logPath = $log
+    $runIdentifier = $runId
+    $log = $logPath
+    $runId = $runIdentifier
+    $state = @{
+        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; UserEdited = $false
+        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
+        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
+        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
+        ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
+        WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
+    }
+    $timer = $null
+    try {
+        if (-not $PreviewPath) {
+            # Query while WPF loads, rather than adding network latency after first render.
+            $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Read-LocalQuotaTail', 'Select-LocalQuota', 'Get-LocalCodexQuota', 'Get-CodexQuota')) {
+                'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+            }
+            $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
+            try {
+                $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+                $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
+                $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+                $state.QuotaRunspace.Open()
+                $state.QuotaWorker = [PowerShell]::Create()
+                $state.QuotaWorker.Runspace = $state.QuotaRunspace
+                [void]$state.QuotaWorker.AddScript($quotaScript)
+                $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
+            } catch {
+                if ($state.QuotaWorker) { $state.QuotaWorker.Dispose(); $state.QuotaWorker = $null }
+                if ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose(); $state.QuotaRunspace = $null }
+            }
+        }
+        Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+        [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Codex 定时发送" Width="680" Height="690" MinWidth="620" MinHeight="640"
@@ -113,72 +147,61 @@
   </ScrollViewer>
 </Window>
 '@
-    $reader = [System.Xml.XmlNodeReader]::new($markup)
-    $window = [System.Windows.Markup.XamlReader]::Load($reader)
-    $reader.Close()
-    $markStream = [IO.MemoryStream]::new([Convert]::FromBase64String('CODEX_MARK_BASE64'))
-    try {
-        $markImage = [System.Windows.Media.Imaging.BitmapFrame]::Create($markStream,
-            [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
-            [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
-    } finally { $markStream.Dispose() }
-    $senderIcon = $window.Resources['SenderIcon'].Clone()
-    foreach ($drawing in $senderIcon.Drawing.Children) {
-        if ($drawing -is [System.Windows.Media.ImageDrawing]) { $drawing.ImageSource = $markImage }
-    }
-    $window.Resources['SenderIcon'] = $senderIcon
-    $window.FindName('AppIcon').Source = $senderIcon
-    $window.Icon = $senderIcon
-    $ui = @{}
-    foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
-        $ui[$name] = $window.FindName($name)
-    }
-    $today = Get-Date
-    $defaults = Get-DefaultSchedule $today
-    $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
-    $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
-    $ui.DayBox.Text = $defaults.DayText
-    $ui.TimeBox.Text = $defaults.TimeText
-    $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
-    $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
+        $reader = [System.Xml.XmlNodeReader]::new($markup)
+        $window = [System.Windows.Markup.XamlReader]::Load($reader)
+        $reader.Close()
+        $markStream = [IO.MemoryStream]::new([Convert]::FromBase64String('CODEX_MARK_BASE64'))
+        try {
+            $markImage = [System.Windows.Media.Imaging.BitmapFrame]::Create($markStream,
+                [System.Windows.Media.Imaging.BitmapCreateOptions]::PreservePixelFormat,
+                [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad)
+        } finally { $markStream.Dispose() }
+        $senderIcon = $window.Resources['SenderIcon'].Clone()
+        foreach ($drawing in $senderIcon.Drawing.Children) {
+            if ($drawing -is [System.Windows.Media.ImageDrawing]) { $drawing.ImageSource = $markImage }
+        }
+        $window.Resources['SenderIcon'] = $senderIcon
+        $window.FindName('AppIcon').Source = $senderIcon
+        $window.Icon = $senderIcon
+        $ui = @{}
+        foreach ($name in @('MonthText', 'NowText', 'DayBox', 'TimeBox', 'TimeHint', 'StatusTitle', 'Countdown', 'Progress', 'TargetText', 'StatusDetail', 'ErrorText', 'StartButton', 'CancelButton')) {
+            $ui[$name] = $window.FindName($name)
+        }
+        $today = Get-Date
+        $defaults = Get-DefaultSchedule $today
+        $state.Defaults = $defaults
+        $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
+        $ui.NowText.Text = '今天 ' + $today.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $today.ToString('HH:mm')
+        $ui.DayBox.Text = $defaults.DayText
+        $ui.TimeBox.Text = $defaults.TimeText
+        $ui.TimeHint.Text = '后台读取五小时 / 周额度中…'
+        $ui.TargetText.Text = if ($defaults.Target) { '默认目标  ' + $defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') } else { '请填写计划发送时间' }
 
-    $ui.StartButton.Content = '读取额度中…'
-    $ui.StartButton.IsEnabled = $false
-    $ui.StatusTitle.Text = '后台读取额度中'
-    $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
-    $ui.Progress.IsIndeterminate = $true
+        $ui.StartButton.Content = '读取额度中…'
+        $ui.StartButton.IsEnabled = $false
+        $ui.StatusTitle.Text = '后台读取额度中'
+        $ui.StatusDetail.Text = '不切换 Codex 窗口；你可以先填写，读取结果不会覆盖手动输入。'
+        $ui.Progress.IsIndeterminate = $true
 
-    if ($PreviewPath) {
-        $surface = $window.Content
-        $surface.Measure([System.Windows.Size]::new(680, 650))
-        $surface.Arrange([System.Windows.Rect]::new(0, 0, 680, 650))
-        $surface.UpdateLayout()
-        $bitmap = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(680, 650, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
-        $bitmap.Render($surface)
-        $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
-        $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-        $stream = [System.IO.File]::Create($PreviewPath)
-        try { $encoder.Save($stream) } finally { $stream.Dispose() }
-        return 0
-    }
+        if ($PreviewPath) {
+            $surface = $window.Content
+            $surface.Measure([System.Windows.Size]::new(680, 650))
+            $surface.Arrange([System.Windows.Rect]::new(0, 0, 680, 650))
+            $surface.UpdateLayout()
+            $bitmap = [System.Windows.Media.Imaging.RenderTargetBitmap]::new(680, 650, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+            $bitmap.Render($surface)
+            $encoder = [System.Windows.Media.Imaging.PngBitmapEncoder]::new()
+            $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+            $stream = [System.IO.File]::Create($PreviewPath)
+            try { $encoder.Save($stream) } finally { $stream.Dispose() }
+            return 0
+        }
 
-    $logPath = $log
-    $runIdentifier = $runId
-    $log = $logPath
-    $runId = $runIdentifier
-    $state = @{
-        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $defaults; UserEdited = $false
-        QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
-        CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
-        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
-        ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
-        WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
-    }
-    $window.Tag = $state
-    $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-UI', 'Invoke-Send')) {
-        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
-    }
-    $workerScript = @'
+        $window.Tag = $state
+        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-UI', 'Invoke-Send')) {
+            'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
+        }
+        $workerScript = @'
 param([string]$LogPath, [string]$RunIdentifier)
 $ErrorActionPreference = 'Stop'
 $MAX_ATTEMPTS = 2
@@ -194,208 +217,191 @@ try {
     [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' + $_.Exception.Message }
 }
 '@
-    $timer = [System.Windows.Threading.DispatcherTimer]::new()
-    $timer.Interval = [timespan]::FromMilliseconds(150)
-    $state.ApplyQuota = {
-        param($Quota)
-        $readAt = Get-Date
-        $state.Defaults = & $state.CreateDefault $readAt $Quota
-        $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
-        $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
-        $state.Phase = 'Idle'
-        $ui.TimeHint.Text = $state.Defaults.Message
-        if (-not $state.UserEdited) {
-            $ui.DayBox.Text = $state.Defaults.DayText
-            $ui.TimeBox.Text = $state.Defaults.TimeText
-        }
-        $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
-                             elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
-                             else { '请填写计划发送时间' }
-        $ui.StatusTitle.Text = '等待设置时间'
-        $ui.StatusDetail.Text = if ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
-        $ui.Progress.IsIndeterminate = $false
-        $ui.Progress.Value = 0
-        $ui.StartButton.Content = '开始倒计时'
-        $ui.StartButton.IsEnabled = $true
-    }.GetNewClosure()
-    foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
-        $box.Add_TextChanged({
-            if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
-        }.GetNewClosure())
-    }
-    $quotaDefinitions = foreach ($name in @('Get-CodexCliPath', 'Read-QuotaRpcResult', 'Read-CodexRateLimits', 'Select-QuotaWindow', 'Get-CodexQuota')) {
-        'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
-    }
-    $quotaScript = '$ErrorActionPreference = ''Stop''' + [Environment]::NewLine + ($quotaDefinitions -join [Environment]::NewLine) + [Environment]::NewLine + 'Get-CodexQuota'
-    $window.Add_Loaded({
-        if ($state.Phase -ne 'Loading' -or $state.QuotaWorker) { return }
-        try {
-            $state.QuotaRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-            $state.QuotaRunspace.ApartmentState = [Threading.ApartmentState]::MTA
-            $state.QuotaRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-            $state.QuotaRunspace.Open()
-            $state.QuotaWorker = [PowerShell]::Create()
-            $state.QuotaWorker.Runspace = $state.QuotaRunspace
-            [void]$state.QuotaWorker.AddScript($quotaScript)
-            $state.QuotaAsync = $state.QuotaWorker.BeginInvoke()
-        } catch {
-            & $state.ApplyQuota $null
-        }
-    }.GetNewClosure())
-
-    $state.Finish = {
-        param([int]$Code, [string]$Message, [bool]$Invoked = $false)
-        $state.ExitCode = $Code
-        $state.Phase = 'Done'
-        $ui.Progress.IsIndeterminate = $false
-        $ui.Progress.Value = 100
-        $ui.Countdown.Text = ''
-        $complete = ($Code -eq 0 -or $Invoked)
-        $ui.StatusTitle.Text = if ($complete) { '✓  本次任务已结束' } else { '本次任务已停止' }
-        $ui.StatusTitle.Foreground = if ($complete) { '#96DCC1' } else { '#E2BF80' }
-        $ui.StatusDetail.Text = if ($Invoked) { '发送操作已执行，本次任务已结束。' } else { $Message }
-        $ui.StatusDetail.Foreground = '#D2DCE7'
-        $ui.StartButton.Content = '关闭窗口'
-        $ui.StartButton.IsEnabled = $true
-        $ui.CancelButton.Visibility = [System.Windows.Visibility]::Collapsed
-        [System.Windows.Controls.Grid]::SetColumnSpan($ui.StartButton, 3)
-        & $state.WriteLog ('结束：Code=' + $Code + '；' + $Message)
-        $timer.Stop()
-    }.GetNewClosure()
-
-    $ui.StartButton.Add_Click({
-        if ($state.Phase -eq 'Done') { $window.Close(); return }
-        if ($state.Phase -eq 'Waiting') {
+        $timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [timespan]::FromMilliseconds(50)
+        $state.ApplyQuota = {
+            param($Quota)
+            $readAt = Get-Date
+            $state.Defaults = & $state.CreateDefault $readAt $Quota
+            $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
+            $ui.NowText.Text = '今天 ' + $readAt.ToString('yyyy-MM-dd  dddd') + '     现在 ' + $readAt.ToString('HH:mm')
             $state.Phase = 'Idle'
-            $state.Target = $null
-            $ui.DayBox.IsEnabled = $true
-            $ui.TimeBox.IsEnabled = $true
-            $ui.StartButton.Content = '开始倒计时'
+            $ui.TimeHint.Text = $state.Defaults.Message
+            if (-not $state.UserEdited) {
+                $ui.DayBox.Text = $state.Defaults.DayText
+                $ui.TimeBox.Text = $state.Defaults.TimeText
+            }
+            $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
+                                 elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
+                                 else { '请填写计划发送时间' }
+            $ui.StatusTitle.Text = '等待设置时间'
+            $ui.StatusDetail.Text = if ($Quota.Source -eq 'Local') { '已从本机近期额度事件读取；确认时间后即可开始。' } elseif ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
+            $timer.Interval = [timespan]::FromMilliseconds(150)
+            $ui.Progress.IsIndeterminate = $false
             $ui.Progress.Value = 0
-            $ui.Countdown.Text = '00:00:00'
-            $ui.StatusTitle.Text = '重新填写时间'
-            $ui.TargetText.Text = '原计划已撤销，请修改后重新开始。'
-            $ui.StatusDetail.Text = '输入值已保留；未重新开始前不会发送。'
-            $ui.ErrorText.Text = ' '
-            & $state.WriteLog '原倒计时已撤销，返回填写。'
-            $ui.TimeBox.Focus() | Out-Null
-            return
-        }
-        if ($state.Phase -ne 'Idle') { return }
-        $ui.ErrorText.Text = ' '
-        try {
-            $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults
-            if ($schedule.NeedsTomorrow) {
-                $answer = [System.Windows.MessageBox]::Show($window,
-                    ('今天该时刻已过。改为明天 {0:yyyy-MM-dd HH:mm}？' -f $schedule.Target),
-                    '确认日期', [System.Windows.MessageBoxButton]::YesNo,
-                    [System.Windows.MessageBoxImage]::Question, [System.Windows.MessageBoxResult]::Yes)
-                if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
-            }
-            $state.Target = $schedule.Target
-            $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
-            $state.Phase = 'Waiting'
-            $ui.DayBox.IsEnabled = $false
-            $ui.TimeBox.IsEnabled = $false
+            $ui.StartButton.Content = '开始倒计时'
             $ui.StartButton.IsEnabled = $true
-            $ui.StartButton.Content = '重新填写'
-            $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
-            $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
-            $ui.StatusDetail.Text = '请保持 Codex 打开、电脑唤醒且屏幕解锁。'
-            & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
-        } catch {
-            $ui.ErrorText.Text = $_.Exception.Message
+        }.GetNewClosure()
+        foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
+            $box.Add_TextChanged({
+                if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
+            }.GetNewClosure())
         }
-    }.GetNewClosure())
-    $ui.CancelButton.Add_Click({
-        if ($state.Phase -ne 'Running') { $window.Close() }
-    }.GetNewClosure())
-    $window.Add_Closing({
-        param($sender, $eventArgs)
-        if ($state.Phase -eq 'Running') {
-            $eventArgs.Cancel = $true
-            $ui.StatusDetail.Text = '正在确认发送结果，请稍候；完成后即可关闭。'
-            return
-        }
-        if ($state.Phase -eq 'Waiting') { & $state.WriteLog '计划已取消，本次未发送。' }
-        $timer.Stop()
-    }.GetNewClosure())
-    $timer.Add_Tick({
-        try {
-            if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
-                try {
-                    $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
-                    $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
-                    & $state.ApplyQuota $quotaResult
-                } catch {
-                    & $state.ApplyQuota $null
-                } finally {
-                    $state.QuotaWorker.Dispose()
-                    $state.QuotaRunspace.Dispose()
-                    $state.QuotaWorker = $null
-                    $state.QuotaRunspace = $null
-                    $state.QuotaAsync = $null
-                }
-            } elseif ($state.Phase -eq 'Waiting') {
-                $remaining = ($state.Target - (Get-Date)).TotalSeconds
-                if ($remaining -gt 0) {
-                    $wholeSeconds = [int][math]::Ceiling($remaining)
-                    $ui.Countdown.Text = '{0:00}:{1:00}:{2:00}' -f [math]::Floor($wholeSeconds / 3600), [math]::Floor(($wholeSeconds % 3600) / 60), ($wholeSeconds % 60)
-                    $ui.Progress.Value = [math]::Min(100, [math]::Max(0, 100 * (1 - $remaining / $state.Total)))
-                } else {
-                    if ((-$remaining) -gt 60) {
-                        & $state.Finish 2 '已错过目标时间超过 60 秒，取消本次发送；请重新设置。'
-                        return
-                    }
-                    $state.Phase = 'Running'
-                    $ui.CancelButton.IsEnabled = $false
-                    $ui.StartButton.IsEnabled = $false
-                    $ui.StartButton.Content = '正在确认…'
-                    $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
-                    $ui.Countdown.Text = ''
-                    $ui.Progress.IsIndeterminate = $true
-                    $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
-                    $state.Runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-                    $state.Runspace.ApartmentState = [Threading.ApartmentState]::STA
-                    $state.Runspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
-                    $state.Runspace.Open()
-                    $state.Worker = [PowerShell]::Create()
-                    $state.Worker.Runspace = $state.Runspace
-                    [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier)
-                    $state.Async = $state.Worker.BeginInvoke()
-                }
-            } elseif ($state.Phase -eq 'Running') {
-                $information = $state.Worker.Streams.Information
-                while ($state.InformationCount -lt $information.Count) {
-                    $data = $information[$state.InformationCount].MessageData
-                    $state.InformationCount++
-                    $message = if ($data.PSObject.Properties['Message']) { [string]$data.Message } else { [string]$data }
-                    if (-not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
-                }
-                if ($state.Async.IsCompleted) {
-                    try {
-                        $result = @($state.Worker.EndInvoke($state.Async))
-                        $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
-                        if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
-                        & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
-                    } finally {
-                        $state.Worker.Dispose()
-                        $state.Runspace.Dispose()
-                        $state.Worker = $null
-                        $state.Runspace = $null
-                    }
-                }
+        $state.Finish = {
+            param([int]$Code, [string]$Message, [bool]$Invoked = $false)
+            $state.ExitCode = $Code
+            $state.Phase = 'Done'
+            $ui.Progress.IsIndeterminate = $false
+            $ui.Progress.Value = 100
+            $ui.Countdown.Text = ''
+            $complete = ($Code -eq 0 -or $Invoked)
+            $ui.StatusTitle.Text = if ($complete) { '✓  本次任务已结束' } else { '本次任务已停止' }
+            $ui.StatusTitle.Foreground = if ($complete) { '#96DCC1' } else { '#E2BF80' }
+            $ui.StatusDetail.Text = if ($Invoked) { '发送操作已执行，本次任务已结束。' } else { $Message }
+            $ui.StatusDetail.Foreground = '#D2DCE7'
+            $ui.StartButton.Content = '关闭窗口'
+            $ui.StartButton.IsEnabled = $true
+            $ui.CancelButton.Visibility = [System.Windows.Visibility]::Collapsed
+            [System.Windows.Controls.Grid]::SetColumnSpan($ui.StartButton, 3)
+            & $state.WriteLog ('结束：Code=' + $Code + '；' + $Message)
+            $timer.Stop()
+        }.GetNewClosure()
+
+        $ui.StartButton.Add_Click({
+            if ($state.Phase -eq 'Done') { $window.Close(); return }
+            if ($state.Phase -eq 'Waiting') {
+                $state.Phase = 'Idle'
+                $state.Target = $null
+                $ui.DayBox.IsEnabled = $true
+                $ui.TimeBox.IsEnabled = $true
+                $ui.StartButton.Content = '开始倒计时'
+                $ui.Progress.Value = 0
+                $ui.Countdown.Text = '00:00:00'
+                $ui.StatusTitle.Text = '重新填写时间'
+                $ui.TargetText.Text = '原计划已撤销，请修改后重新开始。'
+                $ui.StatusDetail.Text = '输入值已保留；未重新开始前不会发送。'
+                $ui.ErrorText.Text = ' '
+                & $state.WriteLog '原倒计时已撤销，返回填写。'
+                $ui.TimeBox.Focus() | Out-Null
+                return
             }
-        } catch {
-            if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
-            if ($null -ne $state.Runspace) { $state.Runspace.Dispose(); $state.Runspace = $null }
-            & $state.Finish 1 ('任务已停止，请检查目标聊天和日志。' + $_.Exception.Message)
-        }
-    }.GetNewClosure())
-    $timer.Start()
-    try { [void]$window.ShowDialog() }
-    finally {
-        $timer.Stop()
+            if ($state.Phase -ne 'Idle') { return }
+            $ui.ErrorText.Text = ' '
+            try {
+                $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults
+                if ($schedule.NeedsTomorrow) {
+                    $answer = [System.Windows.MessageBox]::Show($window,
+                        ('今天该时刻已过。改为明天 {0:yyyy-MM-dd HH:mm}？' -f $schedule.Target),
+                        '确认日期', [System.Windows.MessageBoxButton]::YesNo,
+                        [System.Windows.MessageBoxImage]::Question, [System.Windows.MessageBoxResult]::Yes)
+                    if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
+                }
+                $state.Target = $schedule.Target
+                $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
+                $state.Phase = 'Waiting'
+                $ui.DayBox.IsEnabled = $false
+                $ui.TimeBox.IsEnabled = $false
+                $ui.StartButton.IsEnabled = $true
+                $ui.StartButton.Content = '重新填写'
+                $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
+                $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+                $ui.StatusDetail.Text = '请保持 Codex 打开、电脑唤醒且屏幕解锁。'
+                & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
+            } catch {
+                $ui.ErrorText.Text = $_.Exception.Message
+            }
+        }.GetNewClosure())
+        $ui.CancelButton.Add_Click({
+            if ($state.Phase -ne 'Running') { $window.Close() }
+        }.GetNewClosure())
+        $window.Add_Closing({
+            param($sender, $eventArgs)
+            if ($state.Phase -eq 'Running') {
+                $eventArgs.Cancel = $true
+                $ui.StatusDetail.Text = '正在确认发送结果，请稍候；完成后即可关闭。'
+                return
+            }
+            if ($state.Phase -eq 'Waiting') { & $state.WriteLog '计划已取消，本次未发送。' }
+            $timer.Stop()
+        }.GetNewClosure())
+        $timer.Add_Tick({
+            try {
+                if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
+                    try {
+                        $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
+                        $quotaResult = @($results | Where-Object { $null -ne $_.ResetAt }) | Select-Object -First 1
+                        & $state.ApplyQuota $quotaResult
+                    } catch {
+                        & $state.ApplyQuota $null
+                    } finally {
+                        $state.QuotaWorker.Dispose()
+                        $state.QuotaRunspace.Dispose()
+                        $state.QuotaWorker = $null
+                        $state.QuotaRunspace = $null
+                        $state.QuotaAsync = $null
+                    }
+                } elseif ($state.Phase -eq 'Waiting') {
+                    $remaining = ($state.Target - (Get-Date)).TotalSeconds
+                    if ($remaining -gt 0) {
+                        $wholeSeconds = [int][math]::Ceiling($remaining)
+                        $ui.Countdown.Text = '{0:00}:{1:00}:{2:00}' -f [math]::Floor($wholeSeconds / 3600), [math]::Floor(($wholeSeconds % 3600) / 60), ($wholeSeconds % 60)
+                        $ui.Progress.Value = [math]::Min(100, [math]::Max(0, 100 * (1 - $remaining / $state.Total)))
+                    } else {
+                        if ((-$remaining) -gt 60) {
+                            & $state.Finish 2 '已错过目标时间超过 60 秒，取消本次发送；请重新设置。'
+                            return
+                        }
+                        $state.Phase = 'Running'
+                        $ui.CancelButton.IsEnabled = $false
+                        $ui.StartButton.IsEnabled = $false
+                        $ui.StartButton.Content = '正在确认…'
+                        $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
+                        $ui.Countdown.Text = ''
+                        $ui.Progress.IsIndeterminate = $true
+                        $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
+                        $state.Runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+                        $state.Runspace.ApartmentState = [Threading.ApartmentState]::STA
+                        $state.Runspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+                        $state.Runspace.Open()
+                        $state.Worker = [PowerShell]::Create()
+                        $state.Worker.Runspace = $state.Runspace
+                        [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier)
+                        $state.Async = $state.Worker.BeginInvoke()
+                    }
+                } elseif ($state.Phase -eq 'Running') {
+                    $information = $state.Worker.Streams.Information
+                    while ($state.InformationCount -lt $information.Count) {
+                        $data = $information[$state.InformationCount].MessageData
+                        $state.InformationCount++
+                        $message = if ($data.PSObject.Properties['Message']) { [string]$data.Message } else { [string]$data }
+                        if (-not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
+                    }
+                    if ($state.Async.IsCompleted) {
+                        try {
+                            $result = @($state.Worker.EndInvoke($state.Async))
+                            $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
+                            if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
+                            & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
+                        } finally {
+                            $state.Worker.Dispose()
+                            $state.Runspace.Dispose()
+                            $state.Worker = $null
+                            $state.Runspace = $null
+                        }
+                    }
+                }
+            } catch {
+                if ($null -ne $state.Worker) { $state.Worker.Dispose(); $state.Worker = $null }
+                if ($null -ne $state.Runspace) { $state.Runspace.Dispose(); $state.Runspace = $null }
+                & $state.Finish 1 ('任务已停止，请检查目标聊天和日志。' + $_.Exception.Message)
+            }
+        }.GetNewClosure())
+        if (-not $state.QuotaAsync) { & $state.ApplyQuota $null }
+        $timer.Start()
+        [void]$window.ShowDialog()
+        return [int]$state.ExitCode
+    } finally {
+        if ($timer) { $timer.Stop() }
         if ($state.QuotaWorker) {
             try {
                 if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }
@@ -405,5 +411,4 @@ try {
             }
         } elseif ($state.QuotaRunspace) { $state.QuotaRunspace.Dispose() }
     }
-    return [int]$state.ExitCode
 }

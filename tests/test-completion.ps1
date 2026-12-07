@@ -35,6 +35,9 @@ function Invoke-Send { throw 'Forbidden send reached by UI-only test.' }
 $log = 'mock-no-file'
 $runId = 'ui-completion-self-check'
 $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Show-SenderWindow' }, $true)
+$begin = $definition.Find({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -eq 'BeginInvoke' }, $true)
+$wpf = $definition.Find({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Add-Type' }, $true)
+Assert-Equal ($begin.Extent.StartOffset -lt $wpf.Extent.StartOffset) $true 'Fresh quota query begins before WPF initialization'
 $show = $definition.Extent.Text
 $tick = $definition.Find({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member.Value -eq 'Add_Tick' }, $true)
 if (-not $tick) { throw 'Countdown callback missing.' }
@@ -43,11 +46,13 @@ $needle = '[void]$window.ShowDialog()'
 if (-not $show.Contains($needle)) { throw 'ShowDialog replacement anchor missing.' }
 $assertionBlock = @'
 $timer.Stop()
+Assert-Equal $timer.Interval.TotalMilliseconds 50 'Loading polls ready results without the normal countdown delay'
 Assert-Equal $state.Phase 'Loading' 'Window can appear before quota finishes'
 Assert-Equal $ui.StartButton.IsEnabled $false 'No countdown starts while quota is loading'
-Assert-Equal $state.QuotaWorker $null 'No background account access before a window is loaded'
+Assert-Equal ($null -ne $state.QuotaWorker) $true 'Fresh quota read starts while the window is being built'
 & $state.ApplyQuota $script:quotaFixture
 $defaults = $state.Defaults
+Assert-Equal $timer.Interval.TotalMilliseconds 150 'After quota loading the normal timer interval is restored'
 $state.Phase = 'Loading'
 $state.UserEdited = $false
 $ui.TimeBox.Text = '17:42'
@@ -129,9 +134,8 @@ $missingShow = $definition.Extent.Text.Replace($needle, $missingAssertions)
 
 $asyncAssertions = @'
 $timer.Stop()
-$window.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.FrameworkElement]::LoadedEvent))
-Assert-Equal $state.Phase 'Loading' 'Loaded schedules asynchronous work without blocking the window'
-Assert-Equal ($null -ne $state.QuotaWorker) $true 'Background runspace created after Loaded'
+Assert-Equal $state.Phase 'Loading' 'Early quota work never arms a countdown'
+Assert-Equal ($null -ne $state.QuotaWorker) $true 'Background runspace already created before rendering'
 $limit=(Get-Date).AddSeconds(4)
 while($state.Phase -eq 'Loading' -and (Get-Date) -lt $limit){
     Start-Sleep -Milliseconds 20
@@ -155,7 +159,6 @@ $asyncShow = $asyncShow.Replace($needle, $asyncAssertions)
 
 $cancelAssertions = @'
 $timer.Stop()
-$window.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.FrameworkElement]::LoadedEvent))
 Assert-Equal ($null -ne $state.QuotaWorker) $true 'Closing test owns a background quota worker'
 $script:cancelWorker = $state.QuotaWorker
 $script:cancelRunspace = $state.QuotaRunspace
@@ -168,5 +171,32 @@ $cancelClock = [Diagnostics.Stopwatch]::StartNew()
 Assert-Equal ($cancelClock.ElapsedMilliseconds -lt 5000) $true 'Closing never waits for the slow quota result'
 Assert-Equal $script:cancelWorker.InvocationStateInfo.State ([System.Management.Automation.PSInvocationState]::Stopped) 'Closing stops the owned quota pipeline'
 Assert-Equal $script:cancelRunspace.RunspaceStateInfo.State ([System.Management.Automation.Runspaces.RunspaceState]::Closed) 'Closing disposes the owned quota runspace'
+
+
+# A WPF load failure must still stop the already-running quota job.
+$failureHook = @'
+$script:failedWorker = $state.QuotaWorker
+$script:failedRunspace = $state.QuotaRunspace
+throw 'Synthetic WPF load failure'
+'@
+$failedShow = $definition.Extent.Text.Replace('Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase', $failureHook)
+. ([scriptblock]::Create($failedShow))
+$failedAsExpected = $false
+try { [void](Show-SenderWindow) } catch { $failedAsExpected = ($_.Exception.Message -eq 'Synthetic WPF load failure') }
+Assert-Equal $failedAsExpected $true 'Synthetic WPF failure reached the lifecycle finally'
+Assert-Equal $script:failedWorker.InvocationStateInfo.State ([System.Management.Automation.PSInvocationState]::Stopped) 'WPF failure stops its early quota pipeline'
+Assert-Equal $script:failedRunspace.RunspaceStateInfo.State ([System.Management.Automation.Runspaces.RunspaceState]::Closed) 'WPF failure disposes its early quota runspace'
+
+# Rendering a preview is intentionally local-only, with no early quota query.
+$previewHook = @'
+Assert-Equal $state.QuotaWorker $null 'Preview rendering never creates a quota worker'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+'@
+$previewShow = $definition.Extent.Text.Replace('Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase', $previewHook)
+. ([scriptblock]::Create($previewShow))
+$previewPath = Join-Path $PSScriptRoot ('.tmp\preview-' + [guid]::NewGuid().ToString('N') + '.png')
+[void][IO.Directory]::CreateDirectory((Split-Path $previewPath -Parent))
+Assert-Equal (Show-SenderWindow -PreviewPath $previewPath) 0 'Preview still returns without account access'
+Assert-Equal ((Get-Item -LiteralPath $previewPath).Length -gt 1000) $true 'Preview contains rendered artwork'
 
 Write-Host ('PASS: {0} GUI default/completion checks; no window shown, countdown, backend, logging or message send.' -f $script:checks)

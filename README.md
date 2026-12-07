@@ -31,7 +31,7 @@ The installer uses Windows components already on the computer. It copies the app
 ## Use
 
 1. Open Codex and prepare the draft you want to send. Leave a nonempty draft in **only one chat**.
-2. Open the desktop shortcut. The window appears first, then **loads the quota reset in the background**. The date defaults to today; the time defaults to **the reset plus 1 minute**, rounded up to a whole minute.
+2. Open the desktop shortcut. **Window initialization and a fresh background quota query run in parallel**, avoiding sequential startup waits. The date defaults to today; the time defaults to **the reset plus 1 minute**, rounded up to a whole minute.
 3. Check the full target date and time, then click **开始倒计时** (“Start countdown”).
 4. Keep Codex open and the computer **awake and unlocked** until the task finishes.
 
@@ -41,9 +41,18 @@ The installer uses Windows components already on the computer. It copies the app
 - **Use the weekly reset only when the weekly allowance has zero remaining.** If both windows are exhausted, still use the weekly reset, not whichever reset is later.
 - Identify windows by their reported duration: **300 minutes** for five hours and **10080 minutes** for the weekly limit. Never infer their identity from menu order or primary/secondary position.
 
-The reader uses the installed Codex app's bundled CLI and its [official read-only quota API](https://developers.openai.com/codex/app-server), with the existing sign-in. **It does not restore or foreground Codex, open Usage, or move the pointer.** Codex may remain minimized; it is restored, maximized and brought forward only when the scheduled send actually begins.
+### Two read paths, no resident helper
 
-You can type while loading; the result will not overwrite manual edits. The start button becomes available when the read finishes. If the interface is unavailable, signed out or timed out, the time remains blank for manual entry. There is no menu fallback or invented fixed delay.
+1. **Local fast path:** extract complete quota events written by Codex within the last **60 seconds**. Validate the five-hour/weekly identity, sign-in file modification time, reset deadlines and consistency. Valid local data fills the time without starting a CLI or making a network request.
+2. **Official fallback:** if local observations are missing, stale, incomplete, conflicting or unsafe to use, query the installed Codex CLI's [official read-only API](https://developers.openai.com/codex/app-server) once. If no valid result is available, request manual entry instead of guessing.
+
+The local-event approach references the [desktop pet's quota handling](https://github.com/hikari-666/codex-GPT-desktop-pet/blob/main/app/enhanced_core.py). This project implements it independently with Windows components; it does not copy pet code/assets or read or modify pet data/settings.
+
+Lookup overlaps window initialization, and ready results are applied promptly. **It does not restore or foreground Codex, open Usage, or move the pointer.** Codex may remain minimized; restoration and foregrounding happen only when the scheduled send begins.
+
+No additional quota cache, startup entry or resident process is created. Closing the window ends its background tasks. The official fallback still depends on network latency; instant results are not guaranteed in every situation.
+
+You can type while loading; results do not overwrite manual edits. The start button becomes available when the read finishes. If the interface is unavailable, signed out or timed out, the time remains blank for manual entry. There is no menu fallback or invented fixed delay.
 
 Default targets that cross midnight, a month boundary, or New Year retain the correct future date. You can edit the day and time before starting. A manually selected time earlier today asks whether to use tomorrow.
 
@@ -98,7 +107,7 @@ Get-ChildItem .\tests\test-*.ps1 | ForEach-Object {
 }
 ~~~
 
-Checks cover exact five-hour/weekly selection, structured quota responses, BOM-free UTF-8 pipe framing, asynchronous loading and preserving manual edits, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short and ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button. Protocol tests use a local synthetic CLI, without accessing a real account or sending drafts.
+Checks cover exact five-hour/weekly selection, structured quota responses, BOM-free UTF-8 pipe framing, overlapping initialization and lookup, background cleanup on close or window construction failure, preserving manual edits, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short and ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button. Protocol tests use a local synthetic CLI, without accessing a real account or sending drafts.
 
 For a live minimized-window check with Codex open, run <code>powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-minimized-window.ps1 -Live</code>. It briefly minimizes and restores Codex, substitutes a synthetic empty editor, and sends nothing. The default test list skips this desktop-changing check.
 
@@ -111,8 +120,8 @@ OpenAI products and other third-party components retain their own licenses and t
 ## Privacy
 
 - The repository does not include local credentials, passwords, chat history, real task UUIDs, runtime logs, databases, or personal configuration.
-- The program needs no API key and generates no random credentials. Adapter code does not directly read, copy or save account credentials, passwords, Cookies or Codex configuration. The official CLI uses the existing Codex sign-in locally to query quotas.
-- Background quota lookup uses only window duration, usage percentage and reset time; it does not read chats. The current draft is read into memory only when locating the editor at send time. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
+- The program needs no API key and generates no random credentials. The fast path checks only sign-in file existence and modification time, without opening credential contents. Adapter code does not copy or save credentials, passwords, Cookies or Codex configuration. The fallback uses the official CLI's existing local sign-in.
+- The local fast path extracts quota duration, usage, reset and observation time from session files; other contents are not displayed, copied or saved. The current draft is read into memory only when locating the editor at send time. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
 - Double-click installation makes no network requests and does not automatically send a message. The local status log, <code>%TEMP%\codex-send.log</code>, records times, status and character counts, not draft text.
 
 ## License
