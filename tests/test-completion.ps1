@@ -27,7 +27,8 @@ function Get-CodexQuota { return $script:quotaFixture }
 function Get-CodexCliPath { throw 'Forbidden CLI lookup in UI-only test.' }
 function Read-CodexRateLimits { throw 'Forbidden account access in UI-only test.' }
 function Log($Message) { }
-function Initialize-Automation { throw 'Forbidden real automation path reached by UI-only test.' }
+function Initialize-Automation { }
+function New-DraftBinding { [pscustomobject]@{ Hash = 'fake-digest'; RowKey = 'mock-row' } }
 function Get-CodexWindow { throw 'Forbidden window lookup reached by UI-only test.' }
 function Focus-Codex { throw 'Forbidden focus reached by UI-only test.' }
 function Read-UI { throw 'Forbidden UI read reached by UI-only test.' }
@@ -71,12 +72,18 @@ $originalDay = $ui.DayBox.Text
 $originalTime = $ui.TimeBox.Text
 $click = [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent)
 $ui.StartButton.RaiseEvent($click)
+Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
 Assert-Equal $state.Phase 'Waiting' 'Start creates a waiting plan'
+Assert-Equal $state.Binding.Hash 'fake-digest' 'New plan holds only its verified binding'
+Assert-Equal $ui.StatusDetail.Text.Contains('已绑定原聊天') $true 'Verified binding is visible'
 Assert-Equal $ui.StartButton.Content '重新填写' 'Waiting exposes re-entry action'
 Assert-Equal $ui.StartButton.IsEnabled $true 'Re-entry action remains enabled'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
 Assert-Equal $state.Phase 'Idle' 'Re-entry revokes the original plan'
 Assert-Equal $state.Target $null 'Revoked plan has no target'
+Assert-Equal $state.Binding $null 'Re-entry discards the binding'
 Assert-Equal $ui.DayBox.IsEnabled $true 'Day can be edited again'
 Assert-Equal $ui.TimeBox.IsEnabled $true 'Time can be edited again'
 Assert-Equal $ui.DayBox.Text $originalDay 'Re-entry preserves day'
@@ -86,6 +93,9 @@ $state.Target = (Get-Date).AddMinutes(-1)
 Assert-Equal $state.Worker $null 'Revoked deadline cannot start background sending'
 Assert-Equal $state.Phase 'Idle' 'Revoked deadline stays idle'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
 Assert-Equal $state.Phase 'Waiting' 'Filled form can schedule again'
 Assert-Equal $state.Target $defaults.Target 'Rescheduled plan uses displayed target'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
@@ -104,17 +114,60 @@ Assert-OneClose $ui
 Assert-Equal $ui.StatusTitle.Text '本次任务已停止' 'Preparation failure remains stopped'
 Assert-Equal $ui.StatusDetail.Text '准备失败，本次未发送。' 'Preparation failure remains clear'
 Assert-OneClose $ui
-& $state.Finish 0 '没有待发送草稿，本次未发送。' $false
-Assert-Equal $ui.StatusTitle.Text '✓  本次任务已结束' 'Empty no-op ends normally'
-Assert-Equal $ui.StatusDetail.Text '没有待发送草稿，本次未发送。' 'Empty no-op does not claim an invocation'
+& $state.Finish 2 '未读到已绑定的草稿，请检查原聊天，本次未发送。' $false
+Assert-Equal $ui.StatusTitle.Text '本次任务已停止' 'Missing draft never looks like success'
+Assert-Equal $ui.StatusDetail.Text.Contains('本次未发送') $true 'Missing draft message remains clear'
 Assert-OneClose $ui
-Assert-Equal $state.Worker $null 'No worker was created'
-Assert-Equal $state.Runspace $null 'No background runspace was created'
+Assert-Equal $state.Worker $null 'No worker remains'
+Assert-Equal $state.Runspace $null 'No background runspace remains'
 '@
 $show = $show.Replace($needle, $assertionBlock)
 . ([scriptblock]::Create($show))
 $exitCode = Show-SenderWindow
-Assert-Equal $exitCode 0 'UI-only test returned final no-op result'
+Assert-Equal $exitCode 2 'Missing draft is not a successful send'
+function New-DraftBinding { throw 'Synthetic missing draft' }
+$rejected = @'
+$timer.Stop()
+& $state.ApplyQuota $script:quotaFixture
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Phase 'Idle' 'No draft does not arm a timer'
+Assert-Equal $state.Binding $null 'No stale binding'
+Assert-Equal $state.Target $null 'No stale deadline'
+Assert-Equal $ui.StartButton.IsEnabled $true 'Can retry after missing draft'
+Assert-Equal $ui.ErrorText.Text 'Synthetic missing draft' 'Specific reason shown immediately'
+'@
+$testWindow = $definition.Extent.Text.Replace($tick.Extent.Text, ('$state.TestTick = ' + $tick.Arguments[0].Extent.Text))
+. ([scriptblock]::Create($testWindow.Replace($needle, $rejected)))
+[void](Show-SenderWindow)
+
+function New-DraftBinding { [pscustomobject]@{ Hash = 'mock-binding'; RowKey = '' } }
+function Invoke-Send($Binding, $Target) {
+    if ($Binding.Hash -ne 'mock-binding' -or $Target -isnot [datetime]) { throw 'Worker lost binding or target' }
+    [pscustomobject]@{ Code = 0; Invoked = $true; Message = 'Synthetic invocation' }
+}
+$dispatch = @'
+$timer.Stop()
+& $state.ApplyQuota $script:quotaFixture
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Phase 'Waiting' 'Form is bound to synthetic editor'
+Assert-Equal $ui.StatusDetail.Text.Contains('停留在原聊天') $true 'Editor-only binding needs original chat'
+$state.Target = (Get-Date).AddSeconds(-1)
+& $state.TestTick
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Phase 'Done' 'Mock worker completed'
+Assert-Equal $state.Binding $null 'Finishing drops plan binding'
+Assert-Equal $ui.StatusDetail.Text '发送操作已执行，本次任务已结束。' 'Worker received original binding'
+Assert-OneClose $ui
+'@
+. ([scriptblock]::Create($testWindow.Replace($needle, $dispatch)))
+[void](Show-SenderWindow)
 $script:quotaFixture = $null
 $missingAssertions = @'
 $timer.Stop()
@@ -199,4 +252,4 @@ $previewPath = Join-Path $PSScriptRoot ('.tmp\preview-' + [guid]::NewGuid().ToSt
 Assert-Equal (Show-SenderWindow -PreviewPath $previewPath) 0 'Preview still returns without account access'
 Assert-Equal ((Get-Item -LiteralPath $previewPath).Length -gt 1000) $true 'Preview contains rendered artwork'
 
-Write-Host ('PASS: {0} GUI default/completion checks; no window shown, countdown, backend, logging or message send.' -f $script:checks)
+Write-Host ('PASS: {0} GUI default/completion checks; no visible UI, real account, system automation, log or message send.' -f $script:checks)

@@ -1,7 +1,7 @@
 ﻿param([string]$SourcePath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src\codex-send.ps1'))
 $ErrorActionPreference = 'Stop'
 
-# Only import the orchestration function. All UI, time and logging dependencies below are fakes.
+# Only import orchestration and pure identity helpers. All UI, time and logging dependencies below are fakes.
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 if ('CodexSendNative' -as [type]) { throw 'Run in a fresh PowerShell process so no real native helper can be used.' }
 Add-Type -TypeDefinition @"
@@ -21,9 +21,11 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-$definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-Send' }, $true)
-if (-not $definition) { throw 'Missing Invoke-Send function.' }
-. ([scriptblock]::Create($definition.Extent.Text))
+foreach ($name in 'Invoke-Send','Get-DraftHash','Test-DraftBinding') {
+    $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if (-not $definition) { throw "Missing function: $name" }
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
 
 $MAX_ATTEMPTS = 2
 $RETRY_SECONDS = 6
@@ -60,6 +62,18 @@ function Reset-Scenario([object[]]$Snapshots) {
     $script:sleepSeconds = @()
     $script:sleepMilliseconds = @()
     $script:clock = [datetime]'2026-12-03T04:00:00'
+    $script:target = $script:clock
+    $script:binding = [pscustomobject]@{ Handle = [IntPtr]123; ProcessId = 33; Key = 'left'; Hash = Get-DraftHash 'draft'; Title = 'original'; RowKey = 'row-key' }
+    $script:navigations = 0
+    $script:otherChat = $false
+    $script:rowKey = 'row-key'
+    $script:duplicate = $false
+    $script:navFails = $false
+    $script:logLines = @()
+    $script:catalog = $null
+    $script:storedReads = 0
+    $script:conflictOnRead = 0
+    $script:uriCalls = 0
     [CodexSendNative]::IsLocked = $false
     [CodexSendNative]::Zoomed = $true
     [CodexSendNative]::Minimized = $false
@@ -67,7 +81,7 @@ function Reset-Scenario([object[]]$Snapshots) {
 }
 function Get-CodexWindow {
     $script:windowCalls++
-    if ($script:windowAvailable) { return [pscustomobject]@{ MainWindowHandle = [IntPtr]123 } }
+    if ($script:windowAvailable) { return [pscustomobject]@{ MainWindowHandle = [IntPtr]123; Id = 33 } }
     return $null
 }
 function Focus-Codex($Handle) {
@@ -76,15 +90,39 @@ function Focus-Codex($Handle) {
     return $script:focusWorks
 }
 function Read-UI($Handle) {
-    if ([CodexSendNative]::Minimized) { throw 'UI read happened before window restoration.' }
+    if ([CodexSendNative]::Minimized -or -not $script:focusCalls) { throw 'UI read happened before foreground check.' }
     $index = [Math]::Min($script:readCalls, $script:snapshots.Count - 1)
     $script:readCalls++
     return $script:snapshots[$index]
 }
 function Get-SendState([object[]]$Editors) {
-    return [pscustomobject]@{ State = $Editors[0].TestState; Editor = $Editors[0] }
+    $editor = if ($Editors[0].TestState -in 'Ready', 'Retry') { $Editors[0] } else { $null }
+    return [pscustomobject]@{ State = $Editors[0].TestState; Editor = $editor }
 }
-function Log($Message) { }
+function Read-Chat($Handle, $Wanted) {
+    if ($script:duplicate) { throw 'Ambiguous title' }
+    $current = if ($script:otherChat) { 'other' } else { 'original' }
+    [pscustomobject]@{ Title = $current; RowKey = $script:rowKey; Row = $script:row }
+}
+$script:nav = [pscustomobject]@{}
+$script:nav | Add-Member ScriptMethod Invoke {
+    $script:navigations++
+    if (-not $script:navFails) { $script:otherChat = $false }
+}
+$script:row = [pscustomobject]@{ Current = [pscustomobject]@{ IsEnabled = $true } }
+$script:row | Add-Member ScriptMethod GetCurrentPattern { param($Id) $script:nav }
+function Get-LocalDraft {
+    $script:storedReads++
+    if ($script:storedReads -eq $script:conflictOnRead) { throw 'multiple' }
+    return $script:catalog
+}
+function Open-BoundThread([guid]$Thread) {
+    if ($Thread -ne $script:binding.Thread) { throw 'unbound' }
+    $script:uriCalls++
+    $script:otherChat = $false
+}
+function Invoke-TestPlan { Invoke-Send $script:binding $script:target }
+function Log($Message) { $script:logLines += $Message }
 function Get-Date { return $script:clock }
 function Start-Sleep([int]$Seconds, [int]$Milliseconds) {
     if ($PSBoundParameters.ContainsKey('Seconds')) { $script:sleepSeconds += $Seconds }
@@ -94,67 +132,67 @@ function Start-Sleep([int]$Seconds, [int]$Milliseconds) {
 
 Reset-Scenario @((New-Snapshot))
 $script:windowAvailable = $false
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'No window result'
 Assert-Equal $script:windowCalls 2 'No window checks at most two rounds'
 Assert-Equal $script:invocations 0 'No window cannot invoke'
 Assert-Equal ($script:sleepSeconds -join ',') '6' 'No window sleeps six seconds once'
 
 Reset-Scenario @((New-Snapshot 'Unreadable'))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Unreadable result'
 Assert-Equal $script:readCalls 2 'Unreadable checks two rounds'
 Assert-Equal $script:invocations 0 'Unreadable cannot invoke'
 Assert-Equal ($script:sleepSeconds -join ',') '6' 'Unreadable sleeps once between rounds'
 
 Reset-Scenario @((New-Snapshot 'Empty' ''))
-$result = Invoke-Send
-Assert-Equal $result.Code 0 'Empty result'
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 2 'Empty is not successful after binding'
 Assert-Equal $script:invocations 0 'Empty never invokes'
-Assert-Equal $script:focusCalls 0 'Empty does not steal focus'
-Assert-Equal $script:sleepSeconds.Count 0 'Empty does not retry'
+Assert-Equal $script:focusCalls 2 'Foreground before both draft reads'
+Assert-Equal ($script:sleepSeconds -join ',') '6' 'Blank is checked twice'
 
 Reset-Scenario @((New-Snapshot 'Ambiguous'))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Multiple drafts result'
 Assert-Equal $script:invocations 0 'Multiple drafts never invoke'
-Assert-Equal $script:focusCalls 0 'Multiple drafts do not steal focus'
+Assert-Equal $script:focusCalls 1 'Ambiguity stops after the first focused inspection'
 
 Reset-Scenario @((New-Snapshot))
 $script:focusWorks = $false
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Foreground failure result'
 Assert-Equal $script:focusCalls 2 'Foreground failure checks two rounds'
 Assert-Equal $script:invocations 0 'Foreground failure never invokes'
 Assert-Equal ($script:sleepSeconds -join ',') '6' 'Foreground failure waits once'
 
 Reset-Scenario @((New-Snapshot), (New-Snapshot 'Ready' 'draft' 'right'))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Changed target result'
 Assert-Equal $script:invocations 0 'Changed target never invokes'
 Assert-Equal $script:sleepSeconds.Count 0 'Changed target stops immediately'
 
 Reset-Scenario @((New-Snapshot), (New-Snapshot 'Ready' 'edited draft'))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Changed text result'
 Assert-Equal $script:invocations 0 'Changed text never invokes'
 
 Reset-Scenario @((New-Snapshot))
 [CodexSendNative]::Foreground = [IntPtr]999
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Lost foreground result'
 Assert-Equal $script:invocations 0 'Final foreground check blocks invocation'
 
 Reset-Scenario @((New-Snapshot))
 [CodexSendNative]::IsLocked = $true
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Locked desktop result'
 Assert-Equal $script:invocations 0 'Locked desktop never invokes'
 Assert-Equal $script:windowCalls 0 'Locked desktop stops before window lookup'
 
 Reset-Scenario @((New-Snapshot))
 $script:invokeThrows = $true
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 3 'Ambiguous invoke exception result'
 Assert-Equal $result.Invoked $false 'Invoke exception cannot claim dispatch completed'
 Assert-Equal $script:invocations 1 'Invoke exception cannot resend'
@@ -162,7 +200,7 @@ Assert-Equal $script:readCalls 2 'Invoke exception stops without second round'
 Assert-Equal $script:sleepSeconds.Count 0 'Invoke exception does not retry'
 
 Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 0 'Cleared draft result'
 Assert-Equal $result.Invoked $true 'Cleared draft carries completed invocation'
 Assert-Equal $script:invocations 1 'Cleared draft sent once'
@@ -170,30 +208,108 @@ Assert-Equal $script:readCalls 3 'Cleared draft verified'
 Assert-Equal $script:sleepSeconds.Count 0 'Cleared draft does not retry'
 
 Reset-Scenario @((New-Snapshot))
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 3 'Unconfirmed send result'
 Assert-Equal $result.Invoked $true 'Returned invocation stays completed without duplicate send'
 Assert-Equal $result.Message '发送操作已执行，本次任务已结束。' 'Completed invocation has neutral result text'
 Assert-Equal $script:invocations 1 'Unconfirmed send cannot resend'
 Assert-Equal $script:windowCalls 1 'Unconfirmed send does not start second round'
 Assert-Equal $script:sleepSeconds.Count 0 'Unconfirmed send has no six-second retry'
-Assert-Equal $script:sleepMilliseconds.Count 15 'Unconfirmed send observes state for six seconds'
+Assert-Equal @($script:sleepMilliseconds | Where-Object { $_ -eq 400 }).Count 15 'Unconfirmed send observes state for six seconds'
 
 Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
 [CodexSendNative]::Minimized = $true
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 0 'Minimized sender restores before reading'
 Assert-Equal ([CodexSendNative]::Minimized) $false 'Window restored'
-Assert-Equal $script:focusCalls 2 'Restore and final foreground checks run'
+Assert-Equal $script:focusCalls 1 'Restore once before reading'
 Assert-Equal $script:invocations 1 'Restored window sends only once'
 
 Reset-Scenario @((New-Snapshot))
 [CodexSendNative]::Minimized = $true
 $script:focusWorks = $false
-$result = Invoke-Send
+$result = Invoke-TestPlan
 Assert-Equal $result.Code 2 'Failed restore stops after retry'
 Assert-Equal $script:readCalls 0 'No UI read while minimized'
 Assert-Equal $script:invocations 0 'Failed restore never sends'
 Assert-Equal ($script:sleepSeconds -join ',') '6' 'Restore retry waits six seconds once'
+
+
+Reset-Scenario @((New-Snapshot 'Unreadable' ''), (New-Snapshot 'Empty' '' 'other'), (New-Snapshot 'Ready' 'draft' 'rehydrated'), (New-Snapshot 'Ready' 'draft' 'rehydrated'), (New-Snapshot 'Empty' '' 'rehydrated'))
+$script:otherChat = $true
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 0 'Cold tree followed by different empty chat recovers'
+Assert-Equal $script:navigations 1 'Navigate original row once'
+Assert-Equal $script:invocations 1 'Recovered draft submitted once'
+Assert-Equal ($script:sleepSeconds -join ',') '6' 'One six-second gap'
+Assert-Equal (($script:logLines -join '|') -match 'original|draft|row-key') $false 'No title, text or row key in log'
+
+Reset-Scenario @((New-Snapshot 'Empty' ''), (New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 0 'Transiently blank input recovers'
+Assert-Equal $script:invocations 1 'Transiently blank input only sends once'
+Assert-Equal $script:navigations 0 'Same chat never navigates'
+
+foreach ($failure in 'changedRow','duplicate','noRow','otherDraft','failedNavigation','changedAfterNavigation','wrongHandle','wrongProcess','expired','wrongDigest','lostForeground') {
+    Reset-Scenario @((New-Snapshot 'Empty' '' 'other'), (New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
+    $script:otherChat = $true
+    switch ($failure) {
+        'changedRow' { $script:rowKey = 'different' }
+        'duplicate' { $script:duplicate = $true }
+        'noRow' { $script:binding.RowKey = '' }
+        'otherDraft' { $script:snapshots = @((New-Snapshot 'Ready' 'draft' 'other')) }
+        'failedNavigation' { $script:navFails = $true }
+        'changedAfterNavigation' { $script:snapshots[1].Text = 'changed' }
+        'wrongHandle' { $script:binding.Handle = [intptr]456 }
+        'wrongProcess' { $script:binding.ProcessId = 34 }
+        'expired' { $script:target = $script:clock.AddSeconds(-61) }
+        'wrongDigest' { $script:otherChat = $false; $script:binding.Hash = 'bad-hash' }
+        'lostForeground' { [CodexSendNative]::Foreground = [intPtr]444 }
+    }
+    $result = Invoke-TestPlan
+    Assert-Equal $result.Code 2 "$failure fails closed"
+    Assert-Equal $script:invocations 0 "$failure cannot send"
+    $expected = if ($failure -in 'failedNavigation','changedAfterNavigation') { 1 } else { 0 }
+    Assert-Equal $script:navigations $expected "$failure safe navigation count"
+}
+Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
+$script:binding.RowKey = ''
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 0 'Stable editor can be used without sidebar'
+Assert-Equal $script:invocations 1 'One dispatch with no sidebar'
+Reset-Scenario @((New-Snapshot 'Ready' 'draft' 'other'))
+$script:binding.RowKey = ''
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 2 'Editor-only identity cannot follow a remount'
+Assert-Equal $script:invocations 0 'No fallback to another editor'
+Reset-Scenario @((New-Snapshot))
+$script:target = $script:clock.AddSeconds(-60)
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 2 'Deadline crossed during preflight'
+Assert-Equal $script:invocations 0 'No late dispatch after checking'
+
+
+foreach ($mode in 'hidden','missing','swapped','edited','multiple','addedDuringCheck','sameTextOtherChat') {
+    Reset-Scenario @((New-Snapshot 'Empty' '' 'other'), (New-Snapshot 'Ready' 'draft' 'remount'), (New-Snapshot 'Ready' 'draft' 'remount'), (New-Snapshot 'Empty' '' 'remount'))
+    $script:otherChat = $true
+    $script:binding.Key = ''
+    $script:binding.RowKey = ''
+    $script:binding | Add-Member NoteProperty Thread '00000000-0000-4000-8000-000000000001'
+    $script:catalog=[pscustomobject]@{Thread=$script:binding.Thread;Title=$script:binding.Title;Hash=$script:binding.Hash}
+    switch ($mode) {
+        'missing' { $script:catalog = $null }
+        'swapped' { $script:catalog.Thread = '00000000-0000-4000-8000-000000000002' }
+        'edited' { $script:catalog.Hash = 'changed' }
+        'multiple' { $script:conflictOnRead = 1 }
+        'addedDuringCheck' { $script:conflictOnRead = 2 }
+        'sameTextOtherChat' { $script:snapshots[0] = New-Snapshot 'Ready' 'draft' 'other' }
+    }
+    $result = Invoke-TestPlan
+    Assert-Equal $result.Code $(if ($mode -eq 'hidden'){0}else{2}) "$mode result"
+    Assert-Equal $script:uriCalls $(if ($mode -in 'hidden','addedDuringCheck'){1}else{0}) "$mode thread navigation count"
+    Assert-Equal $script:navigations 0 "$mode never tries random sidebar rows"
+    Assert-Equal $script:invocations $(if ($mode -eq 'hidden'){1}else{0}) "$mode sends only on complete match"
+    Assert-Equal (($script:logLines -join '|') -match '00000000|original|draft') $false "$mode logs contain no IDs, titles or draft text"
+}
 
 [Console]::WriteLine(('PASS: {0} orchestration checks; all UI, time and sends were faked.' -f $script:checks))

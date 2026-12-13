@@ -1,12 +1,12 @@
 ﻿param([string]$SourcePath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src\codex-send.ps1'))
 $ErrorActionPreference = 'Stop'
 
-# Load only pure functions. Never execute the sender's main flow or UI actions.
+# Import logic only; UI providers below are fakes. Never execute the sender's main flow or UI actions.
 $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($name in @('Get-DefaultSchedule', 'Resolve-Target', 'Get-SendState')) {
+foreach ($name in @('Get-DefaultSchedule', 'Resolve-Target', 'Get-SendState', 'Read-ComposerText', 'Get-DraftHash', 'ConvertFrom-DraftMap', 'New-DraftBinding', 'Test-DraftBinding')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing function: $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -105,5 +105,107 @@ Assert-State @((New-Editor 'x' 'left' 0)) 'Retry' 'Missing button is not success
 Assert-State @((New-Editor 'x' 'left' 2)) 'Retry' 'Multiple send buttons cannot be guessed' | Out-Null
 Assert-State @((New-Editor 'x' 'left' 1 $false)) 'Retry' 'Disabled button is not success' | Out-Null
 Assert-State @((New-Editor 'x' 'left' 1 $true $true)) 'Retry' 'Busy conversation cannot be submitted' | Out-Null
+
+# Synthetic accessibility providers and editor snapshots, never the real desktop.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$composer = [pscustomobject]@{ Raw = ' '; Document = 'x' }
+$composer | Add-Member ScriptMethod GetCurrentPattern {
+    param($Kind)
+    if ($Kind -eq [Windows.Automation.ValuePattern]::Pattern) {
+        if ($null -eq $this.Raw) { throw 'No value pattern' }
+        return [pscustomobject]@{ Current = [pscustomobject]@{ Value = $this.Raw } }
+    }
+    if ($null -eq $this.Document) { throw 'No document pattern' }
+    $range = [pscustomobject]@{ Text = $this.Document }
+    $range | Add-Member ScriptMethod GetText { param($count) $this.Text }
+    return [pscustomobject]@{ DocumentRange = $range }
+}
+Assert-Equal (Read-ComposerText $composer) 'x' 'Whitespace Value falls back to the document'
+$composer.Raw = $null
+Assert-Equal (Read-ComposerText $composer) 'x' 'Unavailable Value falls back to the document'
+$composer.Document = $null
+Assert-Equal (Read-ComposerText $composer) $null 'Two unavailable providers do not mean blank'
+$composer.Raw = '短'
+Assert-Equal (Read-ComposerText $composer) '短' 'Single character Value is authoritative'
+
+if ('CodexSendNative' -as [type]) { throw 'A fresh test process is required.' }
+Add-Type 'public static class CodexSendNative { public static bool Minimized; public static bool IsIconic(System.IntPtr h) { return Minimized; } }'
+function Get-CodexWindow { [pscustomobject]@{ Id = 33; MainWindowHandle = [intptr]123 } }
+function Get-LocalDraft { $script:savedDraft }
+function Read-Chat { [pscustomobject]@{ Title = 'synthetic'; RowKey = 'row-key' } }
+function Read-UI {
+    $script:reads++
+    if ($script:reads -eq 1) { return }
+    if ($script:reads -eq 2) { return (New-Editor '') }
+    return $script:active
+}
+function Start-Sleep { }
+$script:reads = 0
+$script:active = @((New-Editor '短'))
+$binding = New-DraftBinding
+Assert-Equal $script:reads 4 'Cold tree settles before arming'
+Assert-Equal $binding.RowKey 'row-key' 'Remember unique sidebar identity'
+Assert-Equal $binding.Hash (Get-DraftHash '短') 'Bound to exact draft digest'
+Assert-Equal ($binding.PSObject.Properties.Name -contains 'Text') $false 'No draft body retained'
+Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '短' 'remounted')) $true 'Unique row can restore an editor'
+Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '长')) $false 'Edited draft rejected'
+$script:active = @((New-Editor 'x'), (New-Editor '' 'right' 0))
+Assert-Equal (New-DraftBinding).RowKey '' 'No automatic navigation with multiple visible editors'
+$script:active = @((New-Editor 'x'), (New-Editor 'y' 'right'))
+Assert-Throws { New-DraftBinding } 'Cannot arm multiple drafts'
+$script:active = @((New-Editor ''))
+Assert-Throws { New-DraftBinding } 'Cannot arm blank draft'
+$script:active = @()
+Assert-Throws { New-DraftBinding } 'Cannot arm unreadable chat'
+
+
+function Make-Doc([string]$Text) {
+    @{prompt=@{document=@{type='doc';content=@(@{type='paragraph';content=@(@{type='text';text=$Text})})}}}
+}
+$first='00000000-0000-4000-8000-000000000001'
+$second='00000000-0000-4000-8000-000000000002'
+$map = [pscustomobject]@{ "local:$first"=(Make-Doc '短'); "local:$second"=(Make-Doc '  ') }
+$oneDraft = ConvertFrom-DraftMap $map
+Assert-Equal $oneDraft.Thread $first 'Only nonblank local thread selected'
+Assert-Equal $oneDraft.Hash (Get-DraftHash '短') 'Stored draft uses same fingerprint'
+Assert-Equal ($oneDraft.PSObject.Properties.Name -contains 'Text') $false 'No local draft body in result'
+Assert-Equal (ConvertFrom-DraftMap ([pscustomobject]@{})) $null 'No saved drafts'
+$map."local:$second" = Make-Doc '短'
+Assert-Throws { ConvertFrom-DraftMap $map } 'Same text in two distinct chats is still ambiguous'
+$mirror = [pscustomobject]@{ "client-new-thread:$second"=(Make-Doc '测试'); "local:$first"=(Make-Doc '测试') }
+Assert-Equal (ConvertFrom-DraftMap $mirror).Thread $first 'Single provisional mirror does not hide a local draft'
+$reverse = [pscustomobject]@{ "local:$first"=(Make-Doc '测试'); "client-new-thread:$second"=(Make-Doc '测试') }
+Assert-Equal (ConvertFrom-DraftMap $reverse).Thread $first 'Mirrored key order does not matter'
+$mirror."client-new-thread:$second".prompt.plainTextMode = $true
+Assert-Throws { ConvertFrom-DraftMap $mirror } 'Same text but different document metadata is not a mirror'
+$reverse."client-new-thread:$second" = Make-Doc 'another'
+Assert-Throws { ConvertFrom-DraftMap $reverse } 'Provisional draft with different text blocks dispatch'
+$invalid = ConvertFrom-DraftMap ([pscustomobject]@{ 'local:not-a-guid'=(Make-Doc 'draft') })
+Assert-Equal $invalid.Thread '' 'Invalid local ID cannot be used as a link'
+$doc=Make-Doc 'a'
+$doc.prompt.document.content[0].content+=@(@{type='hardBreak'},@{type='text';text='b'})
+$doc.prompt.document.content+=@(@{type='paragraph';content=@(@{type='text';text='c'})})
+$multi=ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc})
+Assert-Equal $multi.Hash (Get-DraftHash ('a'+[char]13+[char]10+'b'+[char]10+'c'+[char]10)) 'Multiline text comparable across UI and database'
+$doc.prompt.document.content[0].type='unknown'
+Assert-Throws { ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc}) } 'Unknown document is not a blank draft'
+$script:savedDraft = $oneDraft
+$script:savedDraft.Title = 'another chat'
+$script:active = @((New-Editor '' 'unrelated' 0))
+[CodexSendNative]::Minimized = $true
+$priorReads = $script:reads
+Assert-Equal (New-DraftBinding).Thread $first 'Minimized preflight uses the stored thread'
+Assert-Equal $script:reads $priorReads 'Minimized preflight does not restore or require an editor'
+[CodexSendNative]::Minimized = $false
+$hidden = New-DraftBinding
+Assert-Equal $hidden.Thread $first 'A pre-existing background draft is located without switching'
+Assert-Equal $hidden.Key '' 'Other empty editor is not bound'
+Assert-Equal $hidden.Title 'another chat' 'Bound to the indexed title'
+$script:active = @((New-Editor 'different'))
+Assert-Throws { New-DraftBinding } 'Current draft and stored draft in other chat cannot both arm'
+$script:active = @((New-Editor '短'))
+Assert-Throws { New-DraftBinding } 'Two different chats with same text cannot both arm'
+$script:savedDraft.Title = 'synthetic'
+Assert-Equal (New-DraftBinding).Thread $first 'Matching editor and indexed draft bound to one chat'
 
 Write-Host ("PASS: {0} checks; no UI actions or message sends." -f $script:checks)

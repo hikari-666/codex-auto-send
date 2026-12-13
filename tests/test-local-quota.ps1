@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 $t=$null;$e=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($SourcePath,[ref]$t,[ref]$e)
 if($e.Count){throw 'Source parse failed'}
-foreach($name in @('Select-QuotaWindow','Read-LocalQuotaTail','Select-LocalQuota','Get-LocalCodexQuota','Get-CodexQuota')){
+foreach($name in @('Select-QuotaWindow','Read-LocalQuotaTail','Select-LocalQuota','Resolve-CodexHome','Get-LocalCodexQuota','Get-CodexQuota')){
     $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if(-not $node){throw ('Missing function: '+$name)}
     . ([scriptblock]::Create($node.Extent.Text))

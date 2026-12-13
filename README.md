@@ -17,6 +17,10 @@
 
 ---
 
+> **Fixed: skipped sends after switching chats.** The old version only checked the editor visible at the deadline. The sender now identifies your draft before starting the countdown and checks the original chat and text again before sending.
+>
+> **Upgrading?** Cancel any old timer and close the sender. Download and extract the new ZIP, then double-click **安装.cmd**. The installer updates your existing shortcut. You don't need to uninstall, but you do need to schedule the draft again.
+
 ## Install in four steps
 
 1. [Download the ZIP](https://github.com/hikari-666/codex-auto-send/archive/refs/heads/main.zip).
@@ -32,8 +36,22 @@ The installer uses Windows components already on the computer. It copies the app
 
 1. Open Codex and prepare the draft you want to send. Leave a nonempty draft in **only one chat**.
 2. Open the desktop shortcut. **Window initialization and a fresh background quota query run in parallel**, avoiding sequential startup waits. The date defaults to today; the time defaults to **the reset plus 1 minute**, rounded up to a whole minute.
-3. Check the full target date and time, then click **开始倒计时** (“Start countdown”).
+3. Check the date and time, click **开始倒计时** (“Start countdown”), and wait for **计划已就绪** (“Ready”). If the app cannot identify a single text draft, it explains why and leaves the timer unarmed.
 4. Keep Codex open and the computer **awake and unlocked** until the task finishes.
+
+### What if the active chat changes?
+
+Clicking **开始倒计时** does not bring Codex to the foreground. Once you see **计划已就绪** (“Ready”), check the message below it:
+
+| Status in the Chinese interface | Can I switch chats? |
+| --- | --- |
+| **已定位唯一草稿** (Unique draft found) | Yes. The sender can use the thread ID to return to the chat, even if you switched away before starting. |
+| **已绑定原聊天和草稿** (Chat and draft matched) | Yes, but keep the original window and sidebar entry available. The sender needs that entry to return. |
+| **已绑定当前输入框** (Current editor only) | Stay in the original chat. The sender can only verify that editor. |
+
+At the deadline the sender restores and maximizes Codex, then brings it to the foreground. If another chat has an empty editor, the sender tries to return to the original chat. It checks the draft fingerprint and send button without opening chats one by one or pasting text. It uses Windows UI Automation, not button colors.
+
+**Edited your draft?** Click **重新填写** (“Edit again”) and restart the timer. Multiple drafts, changed text or an uncertain match stop the task. The sender never substitutes another chat's draft. If it cannot locate a draft at startup, open the target chat, keep only one text draft and try again.
 
 ### Quota selection
 
@@ -45,8 +63,6 @@ The installer uses Windows components already on the computer. It copies the app
 
 1. **Local fast path:** extract complete quota events written by Codex within the last **60 seconds**. Validate the five-hour/weekly identity, sign-in file modification time, reset deadlines and consistency. Valid local data fills the time without starting a CLI or making a network request.
 2. **Official fallback:** if local observations are missing, stale, incomplete, conflicting or unsafe to use, query the installed Codex CLI's [official read-only API](https://developers.openai.com/codex/app-server) once. If no valid result is available, request manual entry instead of guessing.
-
-The local-event approach references the [desktop pet's quota handling](https://github.com/hikari-666/codex-GPT-desktop-pet/blob/main/app/enhanced_core.py). This project implements it independently with Windows components; it does not copy pet code/assets or read or modify pet data/settings.
 
 Lookup overlaps window initialization, and ready results are applied promptly. **It does not restore or foreground Codex, open Usage, or move the pointer.** Codex may remain minimized; restoration and foregrounding happen only when the scheduled send begins.
 
@@ -77,10 +93,12 @@ A locked or sleeping computer cannot perform the scheduled UI action. If the com
 | --- | --- |
 | Windows | Windows 11 24H2 x64, build <code>26100.2605</code> |
 | Windows PowerShell | <code>5.1.26100.2161</code> |
-| Codex Windows package | <code>26.1201.5006.0</code> |
+| Codex Windows package | <code>26.1201.5006.0</code>; <code>26.1209.2770.0</code> (read-only background draft lookup and window restoration) |
 | Bundled Codex CLI | <code>0.174.0-alpha.17</code> (read-only quota API) |
 
 Background reading requires an installed, signed-in Codex app whose bundled CLI supports <code>account/rateLimits/read</code>. No separate CLI installation or API key is needed. Other Windows and Codex versions have not been verified. The current send UI recognition uses Codex editor containers named <code>ComposerLayoutBody-*</code> and <code>ProseMirror</code>. A Codex UI change may require updating these selectors; an unrecognized or ambiguous editor stops the action.
+
+Isolated light and dark windows covered chat switches before and after starting a plan. The checks did not launch real thread links or send personal drafts.
 
 The original installed version, with package <code>26.1120.6357.0</code>, was confirmed by a real send in the owner's environment. Repository packaging checks use isolated installs, mocks and idle-window startup checks; they do not send chat drafts.
 
@@ -107,7 +125,7 @@ Get-ChildItem .\tests\test-*.ps1 | ForEach-Object {
 }
 ~~~
 
-Checks cover exact five-hour/weekly selection, structured quota responses, BOM-free UTF-8 pipe framing, overlapping initialization and lookup, background cleanup on close or window construction failure, preserving manual edits, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short and ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button. Protocol tests use a local synthetic CLI, without accessing a real account or sending drafts.
+Checks cover exact five-hour/weekly selection, structured quota responses, BOM-free UTF-8 pipe framing, overlapping initialization and lookup, background cleanup on close or window construction failure, preserving manual edits, date boundaries, restore-before-inspection ordering, revoking a timer for editing, short drafts, provisional draft mirrors, background chat lookup, edited or ambiguous drafts, the no-repeat policy, Chinese and space-containing paths, first installation, reinstalling, shortcut properties, and the single close button. Protocol tests use a local synthetic CLI, without accessing a real account or sending drafts.
 
 For a live minimized-window check with Codex open, run <code>powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\test-minimized-window.ps1 -Live</code>. It briefly minimizes and restores Codex, substitutes a synthetic empty editor, and sends nothing. The default test list skips this desktop-changing check.
 
@@ -121,8 +139,9 @@ OpenAI products and other third-party components retain their own licenses and t
 
 - The repository does not include local credentials, passwords, chat history, real task UUIDs, runtime logs, databases, or personal configuration.
 - The program needs no API key and generates no random credentials. The fast path checks only sign-in file existence and modification time, without opening credential contents. Adapter code does not copy or save credentials, passwords, Cookies or Codex configuration. The fallback uses the official CLI's existing local sign-in.
-- The local fast path extracts quota duration, usage, reset and observation time from session files; other contents are not displayed, copied or saved. The current draft is read into memory only when locating the editor at send time. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
-- Double-click installation makes no network requests and does not automatically send a message. The local status log, <code>%TEMP%\codex-send.log</code>, records times, status and character counts, not draft text.
+- The local fast path extracts quota duration, usage, reset and observation time from session files; other contents are not displayed, copied or saved. This adapter does not upload draft text; any actual message is sent by the existing Codex application.
+- When arming and executing a plan, the sender uses Windows' built-in SQLite library to read only the <code>composer-prompt-drafts-v2</code> setting from Codex's local <code>.codex-global-state.sqlite</code>. It looks up the corresponding title in <code>session_index.jsonl</code>. Without an index it relies on verifiable UI elements. The plan retains thread and editor identifiers, title and draft fingerprint in memory only. It does not save drafts, databases or chat links.
+- Double-click installation makes no network requests and does not automatically send a message. The local status log, <code>%TEMP%\codex-send.log</code>, records times, status and character counts, not draft text, fingerprints, titles or thread IDs.
 
 ## License
 

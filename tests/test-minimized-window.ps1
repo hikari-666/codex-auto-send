@@ -19,15 +19,19 @@ function Read-UI([IntPtr]$Handle){
     $script:reads++
     [pscustomobject]@{Text='';EditorCount=1;Key='test';ButtonCount=0;Enabled=$false;Busy=$false}
 }
+function Get-LocalDraft { return $null }
+function Open-BoundThread { throw 'No navigation in a window-only test' }
+function Read-Chat { [pscustomobject]@{Title='mock';RowKey=''} }
 function Log($Message){}
-$MAX_ATTEMPTS=2
+$MAX_ATTEMPTS=1
 $RETRY_SECONDS=6
 try{
     [void][CodexSendNative]::ShowWindow($handle,6)
     Start-Sleep -Milliseconds 150
     if(-not [CodexSendNative]::IsIconic($handle)){throw 'Original minimized condition not reached.'}
-    $result=Invoke-Send
-    if($result.Code -ne 0 -or $script:reads -ne 1 -or [CodexSendNative]::IsIconic($handle) -or -not [CodexSendNative]::IsZoomed($handle) -or [CodexSendNative]::GetForegroundWindow() -ne $handle){throw 'Live minimized-window regression failed.'}
+    $binding=[pscustomobject]@{Handle=$handle;ProcessId=$window.Id;Key='test';Hash='unmatchable';Title='mock';RowKey=''}
+    $result=Invoke-Send $binding (Get-Date)
+    if($result.Code -ne 2 -or $result.Invoked -or $result.Message -notmatch '未读到已绑定的草稿' -or $script:reads -ne 1 -or [CodexSendNative]::IsIconic($handle) -or -not [CodexSendNative]::IsZoomed($handle) -or [CodexSendNative]::GetForegroundWindow() -ne $handle){throw 'Live minimized-window regression failed.'}
     Write-Host 'PASS: real Codex minimized, then restored/maximized/foreground before synthetic empty editor inspection; real drafts were not read or sent.'
 }finally{
     if($wasMinimized){[void][CodexSendNative]::ShowWindow($handle,6)}
