@@ -21,7 +21,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'Invoke-Send','Get-DraftHash','Test-DraftBinding') {
+foreach ($name in 'Invoke-Send','Get-DraftHash','Get-BoundDraft','Test-DraftBinding','Invoke-DraftBatch') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing function: $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -311,5 +311,17 @@ foreach ($mode in 'hidden','missing','swapped','edited','multiple','addedDuringC
     Assert-Equal $script:invocations $(if ($mode -eq 'hidden'){1}else{0}) "$mode sends only on complete match"
     Assert-Equal (($script:logLines -join '|') -match '00000000|original|draft') $false "$mode logs contain no IDs, titles or draft text"
 }
+
+Reset-Scenario @((New-Snapshot 'Ready' 'other' 'old'), (New-Snapshot 'Ready' 'other' 'old'),
+    (New-Snapshot 'Ready' 'draft' 'new'), (New-Snapshot 'Ready' 'draft' 'new'), (New-Snapshot 'Empty' '' 'new'))
+$script:otherChat = $true
+$script:binding | Add-Member NoteProperty Thread '00000000-0000-4000-8000-000000000001'
+$script:binding | Add-Member NoteProperty Stamp 'record'
+$script:catalog = [pscustomobject]@{ Thread = $script:binding.Thread; Title = $script:binding.Title; Hash = $script:binding.Hash; Stamp = 'record' }
+$result = Invoke-TestPlan
+Assert-Equal $result.Code 0 'Title settles before the old editor is replaced'
+Assert-Equal $script:invocations 1 'Only the final editor is invoked'
+Assert-Equal $script:readCalls 5 'Stale editor ignored, new one checked twice'
+Assert-Equal $script:uriCalls 1 'One navigation even with a stale first read'
 
 [Console]::WriteLine(('PASS: {0} orchestration checks; all UI, time and sends were faked.' -f $script:checks))

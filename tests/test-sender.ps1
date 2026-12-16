@@ -6,7 +6,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
-foreach ($name in @('Get-DefaultSchedule', 'Resolve-Target', 'Get-SendState', 'Read-ComposerText', 'Get-DraftHash', 'ConvertFrom-DraftMap', 'New-DraftBinding', 'Test-DraftBinding')) {
+foreach ($name in @('Get-DefaultSchedule', 'Resolve-Target', 'Get-SendState', 'Read-ComposerText', 'Get-DraftHash', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing function: $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -152,7 +152,18 @@ Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '长')) $false 
 $script:active = @((New-Editor 'x'), (New-Editor '' 'right' 0))
 Assert-Equal (New-DraftBinding).RowKey '' 'No automatic navigation with multiple visible editors'
 $script:active = @((New-Editor 'x'), (New-Editor 'y' 'right'))
-Assert-Throws { New-DraftBinding } 'Cannot arm multiple drafts'
+$split = @(New-DraftBinding)
+Assert-Equal $split.Count 2 'Bind both visible drafts'
+Assert-Equal ($split.Key -join '|') 'left|right' 'Distinct editor keys in order'
+Assert-Equal ($split[0].Pinned -and $split[1].Pinned) $true 'Split panes stay bound to original editors'
+Assert-Equal (Get-SendState $script:active 'right').Editor.Text 'y' 'Choose by key even if another composer is not empty'
+Assert-Equal (Get-SendState $script:active 'gone').State 'Unreadable' 'Missing key cannot select another composer'
+Assert-Equal (Test-DraftBinding $split[0] $null (New-Editor 'x' 'right')) $false 'A matching text in a different pane is not enough'
+Assert-Equal (Test-DraftBinding $split[0] $null (New-Editor 'x' 'left')) $true 'Pinned editor matches its original key'
+$script:active = @((New-Editor 'x'), (New-Editor 'x' 'right'))
+Assert-Equal @(New-DraftBinding).Count 2 'Equal visible texts in separate panes remain separate'
+$script:active = @((New-Editor 'x'), (New-Editor 'x'))
+Assert-Throws { New-DraftBinding } 'Duplicate composer keys cannot be guessed'
 $script:active = @((New-Editor ''))
 Assert-Throws { New-DraftBinding } 'Cannot arm blank draft'
 $script:active = @()
@@ -171,15 +182,17 @@ Assert-Equal $oneDraft.Hash (Get-DraftHash '短') 'Stored draft uses same finger
 Assert-Equal ($oneDraft.PSObject.Properties.Name -contains 'Text') $false 'No local draft body in result'
 Assert-Equal (ConvertFrom-DraftMap ([pscustomobject]@{})) $null 'No saved drafts'
 $map."local:$second" = Make-Doc '短'
-Assert-Throws { ConvertFrom-DraftMap $map } 'Same text in two distinct chats is still ambiguous'
+$both = @(ConvertFrom-DraftMap $map)
+Assert-Equal $both.Count 2 'Same text in distinct chats is kept twice'
+Assert-Equal (@($both.Thread | Sort-Object) -join ',') "$first,$second" 'Both thread identifiers are retained'
 $mirror = [pscustomobject]@{ "client-new-thread:$second"=(Make-Doc '测试'); "local:$first"=(Make-Doc '测试') }
 Assert-Equal (ConvertFrom-DraftMap $mirror).Thread $first 'Single provisional mirror does not hide a local draft'
 $reverse = [pscustomobject]@{ "local:$first"=(Make-Doc '测试'); "client-new-thread:$second"=(Make-Doc '测试') }
 Assert-Equal (ConvertFrom-DraftMap $reverse).Thread $first 'Mirrored key order does not matter'
 $mirror."client-new-thread:$second".prompt.plainTextMode = $true
-Assert-Throws { ConvertFrom-DraftMap $mirror } 'Same text but different document metadata is not a mirror'
+Assert-Equal @(ConvertFrom-DraftMap $mirror).Count 2 'Same text but different document metadata is not a mirror'
 $reverse."client-new-thread:$second" = Make-Doc 'another'
-Assert-Throws { ConvertFrom-DraftMap $reverse } 'Provisional draft with different text blocks dispatch'
+Assert-Equal @(ConvertFrom-DraftMap $reverse).Count 2 'Standalone provisional draft is preserved for visible editor matching'
 $invalid = ConvertFrom-DraftMap ([pscustomobject]@{ 'local:not-a-guid'=(Make-Doc 'draft') })
 Assert-Equal $invalid.Thread '' 'Invalid local ID cannot be used as a link'
 $doc=Make-Doc 'a'
@@ -188,7 +201,48 @@ $doc.prompt.document.content+=@(@{type='paragraph';content=@(@{type='text';text=
 $multi=ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc})
 Assert-Equal $multi.Hash (Get-DraftHash ('a'+[char]13+[char]10+'b'+[char]10+'c'+[char]10)) 'Multiline text comparable across UI and database'
 $doc.prompt.document.content[0].type='unknown'
-Assert-Throws { ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc}) } 'Unknown document is not a blank draft'
+$unknown = ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc})
+Assert-Equal ([bool]$unknown.Issue) $true 'Unknown document is flagged instead of treated as a blank draft'
+Assert-Equal ([bool]$unknown.Hash) $false 'Unknown document cannot be sent'
+# Windows exposes the rendered text of structured drafts, including list markers.
+function Test-Paragraph([string]$Text) {
+    @{type='paragraph';content=@(@{type='text';text=$Text})}
+}
+function Test-ListItem([string]$Text) {
+    @{type='regular_list_item';content=@((Test-Paragraph $Text))}
+}
+$styled = Test-Paragraph 'normal '
+$styled.content += @(@{type='text';text='bold';marks=@(@{type='strong'})},@{type='text';text='!';marks=@(@{type='code'})})
+$items = @((Test-ListItem 'first'),(Test-ListItem 'second'))
+$bullets = @{type='list';content=@((Test-ListItem '短'),(Test-ListItem 'end'))}
+$rich = Make-Doc 'unused'
+$rich.prompt.document.content = @(
+    $styled
+    @{type='paragraph';attrs=@{paragraphGap=$true};content=@()}
+    @{type='heading';attrs=@{level=2};content=@(@{type='text';text='Title'})}
+    @{type='ordered_list';attrs=@{startingNumber=1;delimiter='.'};content=$items}
+    $bullets
+)
+$richText = @('normal bold!','Title','1. first','2. second','• 短','• end') -join [char]10
+$indexed = ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$rich})
+Assert-Equal $indexed.Hash (Get-DraftHash $richText) 'Rendered headings, list markers, spacing and inline marks match UIA'
+$indexed.Title = 'synthetic'
+$script:savedDraft = $indexed
+$script:active = @((New-Editor $richText))
+$plan = New-DraftBinding
+Assert-Equal $plan.Thread $first 'Structured draft can arm the original chat'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) $script:active[0] $indexed) $true 'Structured draft passes dispatch recheck'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('短','改'))) $indexed) $false 'Changed list text blocks dispatch'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('2.','3.'))) $indexed) $false 'Changed numbering blocks dispatch'
+Assert-Equal @(ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$rich;"local:$second"=$rich})).Count 2 'Two formatted drafts with identical text are separate'
+$items[0].content += @($bullets)
+$nested = @{type='ordered_list';attrs=@{startingNumber=9};content=$items}
+Assert-Equal (@(Get-DraftLines @($nested)) -join '|') '9. first|• 短|• end|10. second' 'Nested lists keep order and numbering'
+$items[1].content += @(@{type='image'})
+Assert-Throws { Get-DraftLines @($nested) } 'Unknown nested content cannot be silently skipped'
+Assert-Throws { Get-DraftLines @(@{type='list';content=@(@{type='unknown'})}) } 'Unknown list item is not silently skipped'
+Assert-Throws { Get-DraftLines @(@{type='list';content=@((Test-ListItem ' '))}) } 'Empty bullets alone are not a draft'
+Assert-Equal (@(Get-DraftLines @(@{type='blockquote';content=@(@{type='code_block';content=@(@{type='text';text='x'})})})) -join '') 'x' 'Text in a quoted code block is retained'
 $script:savedDraft = $oneDraft
 $script:savedDraft.Title = 'another chat'
 $script:active = @((New-Editor '' 'unrelated' 0))
@@ -202,9 +256,12 @@ Assert-Equal $hidden.Thread $first 'A pre-existing background draft is located w
 Assert-Equal $hidden.Key '' 'Other empty editor is not bound'
 Assert-Equal $hidden.Title 'another chat' 'Bound to the indexed title'
 $script:active = @((New-Editor 'different'))
-Assert-Throws { New-DraftBinding } 'Current draft and stored draft in other chat cannot both arm'
+$mixed = @(New-DraftBinding)
+Assert-Equal $mixed.Count 2 'Current draft and indexed draft in another chat both arm'
+Assert-Equal $mixed[0].Key 'left' 'Current draft comes before navigation'
+Assert-Equal $mixed[1].Thread $first 'Indexed background draft follows'
 $script:active = @((New-Editor '短'))
-Assert-Throws { New-DraftBinding } 'Two different chats with same text cannot both arm'
+Assert-Equal @(New-DraftBinding).Count 1 'Do not invent a second target for a renamed, unindexed copy'
 $script:savedDraft.Title = 'synthetic'
 Assert-Equal (New-DraftBinding).Thread $first 'Matching editor and indexed draft bound to one chat'
 

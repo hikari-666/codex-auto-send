@@ -168,6 +168,74 @@ Assert-OneClose $ui
 '@
 . ([scriptblock]::Create($testWindow.Replace($needle, $dispatch)))
 [void](Show-SenderWindow)
+
+function New-DraftBinding([ref]$Excluded) {
+    $Excluded.Value = 1
+    foreach ($key in 'a','b','c') { [pscustomobject]@{ Key = $key; Hash = 'mock'; Title = 'private title' } }
+}
+function Invoke-Send($Binding, $Target, $Control) {
+    if ($Binding.Hash -ne 'mock' -or -not $Control) { throw 'Missing batch state' }
+    [pscustomobject]@{ Code = 0; Invoked = $true; AttemptedAt = Get-Date; Message = 'Mock call' }
+}
+$batch = @'
+$timer.Stop()
+& $state.ApplyQuota $script:quotaFixture
+foreach ($attempt in 1,2) {
+    $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+    $until = (Get-Date).AddSeconds(5)
+    while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+    Assert-Equal $state.Phase 'Waiting' 'One click arms all drafts without a review step'
+    Assert-Equal $state.Binding.Count 3 'All targets passed through the binding worker'
+    Assert-Equal $ui.StatusTitle.Text.Contains('3 份') $true 'Batch count visible'
+    Assert-Equal $ui.StatusDetail.Text.Contains('3～5 秒') $true 'Interval visible'
+    Assert-Equal $ui.StatusDetail.Text.Contains('private title') $false 'No chat list'
+    Assert-Equal $ui.ErrorText.Text.Contains('1 份') $true 'Unverified items counted separately'
+    if ($attempt -eq 1) {
+        $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+        Assert-Equal $state.Binding $null 'Re-enter clears the entire batch'
+        Assert-Equal $ui.ErrorText.Text.Trim() '' 'Re-enter clears exclusion count'
+    }
+}
+$state.Target = (Get-Date).AddSeconds(-1)
+& $state.TestTick
+Assert-Equal $state.Phase 'Running' 'All targets reach a single dispatch worker'
+Assert-Equal $ui.CancelButton.IsEnabled $true 'Can stop later sends'
+Assert-Equal $ui.CancelButton.Content '停止后续' 'Batch cancellation label'
+$until = (Get-Date).AddSeconds(5)
+while ($state.Phase -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Phase 'Done' 'Mock batch finished'
+Assert-Equal $state.Binding $null 'Completed batch cleared'
+'@
+$batchDone = @'
+
+Assert-Equal $ui.StatusTitle.Text.Contains('3 份') $true 'Executed count in title'
+Assert-Equal $ui.StatusDetail.Text '发送操作已执行，本次任务已结束。' 'Batch success message'
+Assert-OneClose $ui
+'@
+. ([scriptblock]::Create($testWindow.Replace($needle, ($batch + $batchDone))))
+Assert-Equal (Show-SenderWindow) 0 'Batch exits cleanly'
+
+function Invoke-Send($Binding, $Target, $Control) {
+    $deadline = (Get-Date).AddSeconds(2)
+    while (-not $Control.Stop -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 20 }
+    if (-not $Control.Stop) { throw 'Stop did not reach worker' }
+    [pscustomobject]@{ Code = 2; Abort = $true; Message = 'Mock stop' }
+}
+$stopClick = @'
+$ui.CancelButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Control.Stop $true 'Stop request shared with batch'
+Assert-Equal $ui.CancelButton.IsEnabled $false 'No duplicate stop request'
+'@
+$stopDone = @'
+
+Assert-Equal $ui.StatusDetail.Text.Contains('已停止后续发送') $true 'Stopped batch message'
+Assert-Equal $ui.StatusDetail.Text.Contains('跳过 3 份') $true 'Remaining count visible'
+Assert-OneClose $ui
+'@
+$pollWorker = 'while ($state.Phase -eq ''Running'''
+$stopBatch = $batch.Replace($pollWorker, $stopClick + [Environment]::NewLine + $pollWorker)
+. ([scriptblock]::Create($testWindow.Replace($needle, ($stopBatch + $stopDone))))
+Assert-Equal (Show-SenderWindow) 2 'Stop exits without full success'
 $script:quotaFixture = $null
 $missingAssertions = @'
 $timer.Stop()

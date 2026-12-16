@@ -34,6 +34,11 @@
           <GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round"/></GeometryDrawing.Pen>
         </GeometryDrawing>
         <ImageDrawing Rect="65,48,26,26"/>
+        <!-- Break the lower-right edge of the Codex mark for the terminal glyph. -->
+        <GeometryDrawing Brush="#192137" Geometry="M 64.5,71.2 L 91.5,60.2 91.5,74.7 64.5,74.7 Z"/>
+        <GeometryDrawing Geometry="M 75,68.8 L 79.7,72.3 75,75.8 M 83.1,75.4 L 89.5,75.4">
+          <GeometryDrawing.Pen><Pen Brush="#AEF3DD" Thickness="2.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round"/></GeometryDrawing.Pen>
+        </GeometryDrawing>
         <GeometryDrawing Brush="#101827" Geometry="M 76,83 L 111,67 Q 114,66 113,70 L 101,107 Q 100,111 97,108 L 89,98 L 79,95 Q 75,94 78,91 L 84,87 Z"/>
         <GeometryDrawing Brush="#93E5D0" Geometry="M 80,84 L 109,71 L 98,105 L 90,95 L 82,92 L 91,84 L 100,78 L 93,90 L 90,95 L 89,89 Z"/>
         <GeometryDrawing Geometry="M 80,101 L 74,106 M 75,96 L 69,101">

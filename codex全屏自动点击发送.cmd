@@ -334,7 +334,8 @@ function Resolve-Target([string]$DayText, [string]$TimeText, [datetime]$Now, $De
     }
     return [pscustomobject]@{ Target = $target; NeedsTomorrow = $tomorrow }
 }
-function Get-SendState([object[]]$Editors) {
+function Get-SendState([object[]]$Editors, [string]$EditorKey = '') {
+    if ($EditorKey) { $Editors = @($Editors | Where-Object { $_.Key -ceq $EditorKey }) }
     if (-not $Editors -or @($Editors | Where-Object { $null -eq $_.Text -or $_.EditorCount -ne 1 }).Count -gt 0) {
         return [pscustomobject]@{ State = 'Unreadable'; Editor = $null }
     }
@@ -456,41 +457,72 @@ function Get-DraftHash([string]$Text) {
     try { return [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))) }
     finally { $sha.Dispose() }
 }
-function ConvertFrom-DraftMap($Map) {
-    $draft = $null
-    $source = $null
-    $paired = $false
-    foreach ($entry in $Map.PSObject.Properties) {
-        $doc = $entry.Value.prompt.document
-        if ($doc.type -ne 'doc') { throw '无法核对本机草稿格式。' }
-        $lines = foreach ($block in $doc.content) {
-            if ($block.type -ne 'paragraph') { throw '仅支持可核对的文字草稿。' }
+function Get-DraftLines($Blocks, [int]$Depth = 0) {
+    if ($Depth -gt 24) { throw '草稿嵌套过深，无法安全核对。' }
+    foreach ($block in $Blocks) {
+        if ($block.type -in 'paragraph', 'heading', 'code_block') {
+            # Chromium omits visual paragraph gaps and inline styling from the accessible value.
+            if ($block.type -eq 'paragraph' -and $block.attrs.paragraphGap -eq $true -and -not $block.content) { continue }
             $parts = foreach ($part in $block.content) {
                 if ($part.type -eq 'text' -and $part.text -is [string]) { $part.text }
-                elseif ($part.type -eq 'hardBreak') { [string][char]10 }
+                elseif ($part.type -in 'hardBreak', 'hard_break') { [string][char]10 }
                 else { throw '草稿中包含无法核对的非文字内容。' }
             }
             $parts -join ''
-        }
-        $text = $lines -join [char]10
-        if ([string]::IsNullOrWhiteSpace($text)) { continue }
-        $id = ''
-        $uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
-        if ($entry.Name -cmatch ('^local:(' + $uuid + ')$')) { $id = $Matches[1] }
-        if ($draft) {
-            # Codex mirrors a local draft under one provisional client key. Never merge two local chats.
-            $other = if ($id) { $source } else { $entry }
-            if ($paired -or (-not $id -and -not $draft.Thread) -or $other.Name -cnotmatch ('^client-new-thread:' + $uuid + '$') -or
-                -not [string]::Equals(($entry.Value | ConvertTo-Json -Depth 50 -Compress), ($source.Value | ConvertTo-Json -Depth 50 -Compress), [StringComparison]::Ordinal)) {
-                throw '检测到多份草稿。请只保留目标草稿后重新设置。'
+        } elseif ($block.type -in 'ordered_list', 'list') {
+            # UI Automation includes the rendered list markers, not the Markdown source.
+            $number = 1
+            if ($null -ne $block.attrs.startingNumber) { $number = [int]$block.attrs.startingNumber }
+            foreach ($item in $block.content) {
+                if ($item.type -ne 'regular_list_item') { throw '草稿包含无法核对的列表项。' }
+                $lines = @(Get-DraftLines $item.content ($Depth + 1))
+                if (-not $lines.Count -or [string]::IsNullOrWhiteSpace($lines[0])) { throw '列表中有空项目，请确认草稿后再开始。' }
+                $prefix = if ($block.type -eq 'ordered_list') { [string]$number + '. ' } else { '• ' }
+                $lines[0] = $prefix + $lines[0]
+                $lines
+                $number++
             }
-            $paired = $true
-            if (-not $id) { continue }
-        }
-        $source = $entry
-        $draft = [pscustomobject]@{ Thread = $id; Title = ''; Hash = Get-DraftHash $text }
+        } elseif ($block.type -eq 'blockquote') {
+            Get-DraftLines $block.content ($Depth + 1)
+        } else { throw '草稿中有无法核对的格式，请检查后重试。' }
     }
-    return $draft
+}
+function ConvertFrom-DraftMap($Map) {
+    $uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+    $local = [Collections.Generic.List[object]]::new()
+    $other = [Collections.Generic.List[object]]::new()
+    $mirrors = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $Map.PSObject.Properties) {
+        $id = ''
+        if ($entry.Name -cmatch ('^local:(' + $uuid + ')\z')) { $id = $Matches[1] }
+        $doc = $entry.Value.prompt.document
+        $hash = ''
+        $issue = ''
+        try {
+            if ($doc.type -ne 'doc') { throw '无法核对本机草稿格式。' }
+            $text = @(Get-DraftLines $doc.content) -join [char]10
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            $hash = Get-DraftHash $text
+        } catch {
+            # An unsupported document must not hide the other chats' drafts.
+            $issue = '草稿包含无法核对的格式，请检查文字和附件。'
+        }
+        # Keep a digest of the saved record too, so changing a link behind unchanged text is detected.
+        $stamp = Get-DraftHash (ConvertTo-Json -InputObject $entry.Value -Depth 100 -Compress)
+        $draft = [pscustomobject]@{ Thread = $id; Title = ''; Hash = $hash; Stamp = $stamp; Issue = $issue }
+        if ($id) {
+            $local.Add($draft)
+            [void]$mirrors.Add($stamp)
+        } else {
+            $other.Add([pscustomobject]@{ Draft = $draft; Provisional = $entry.Name -cmatch ('^client-new-thread:' + $uuid + '\z') })
+        }
+    }
+    # Codex can mirror a local draft under a provisional client key. Never merge two local chats.
+    foreach ($draft in $local) { $draft }
+    foreach ($item in $other) {
+        if ($item.Provisional -and $mirrors.Contains($item.Draft.Stamp)) { continue }
+        $item.Draft
+    }
 }
 function Get-LocalDraft {
     $root = Resolve-CodexHome
@@ -503,20 +535,24 @@ function Get-LocalDraft {
         if (-not $json -or $json.Length -gt 4194304 -or -not $json.TrimStart().StartsWith('{')) { throw 'Invalid map' }
         $map = $json | ConvertFrom-Json -ErrorAction Stop
     } catch { throw '本机草稿暂时不可读，请稍后重试。' }
-    $draft = ConvertFrom-DraftMap $map
-    if ($draft.Thread) {
+    $drafts = @(ConvertFrom-DraftMap $map)
+    $byId = @{}
+    foreach ($draft in $drafts) {
+        if ($draft.Thread) { $byId[$draft.Thread] = $draft }
+    }
+    if ($byId.Count) {
         $index = [IO.FileInfo]::new((Join-Path $root 'session_index.jsonl'))
         if ($index.Exists -and $index.Length -le 8388608 -and -not ($index.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             try {
                 foreach ($line in [IO.File]::ReadLines($index.FullName)) {
-                    if (-not $line.Contains($draft.Thread)) { continue }
+                    if ($line -cnotmatch '"id"\s*:\s*"([0-9a-f-]+)"' -or -not $byId.ContainsKey($Matches[1])) { continue }
                     $item = $line | ConvertFrom-Json -ErrorAction Stop
-                    if ($item.id -ceq $draft.Thread -and $item.thread_name -is [string]) { $draft.Title = $item.thread_name }
+                    if ($byId.ContainsKey($item.id) -and $item.thread_name -is [string]) { $byId[$item.id].Title = $item.thread_name }
                 }
             } catch { throw '无法核对原聊天标题，请稍后重试。' }
         }
     }
-    return $draft
+    $drafts
 }
 function Open-BoundThread([guid]$Thread) {
     # Only a validated local thread ID, never a URL or command from draft text.
@@ -557,63 +593,136 @@ function Read-Chat([IntPtr]$Handle, [string]$Wanted = '') {
     }
     return [pscustomobject]@{ Title = $title; Row = $row; RowKey = $rowKey }
 }
-function New-DraftBinding {
+function New-DraftBinding([ref]$Excluded) {
     $window = Get-CodexWindow
     if (-not $window) { throw '请先打开 Codex，切到已写好草稿的聊天。' }
     $handle = $window.MainWindowHandle
-    $stored = Get-LocalDraft
-    if ($stored.Thread -and $stored.Title -and [CodexSendNative]::IsIconic($handle)) {
-        # A minimized window can omit all accessible editors. Verify the actual UI only after restoration.
-        return [pscustomobject]@{
-            Handle = $handle; ProcessId = $window.Id; Key = ''; Thread = $stored.Thread
-            Hash = $stored.Hash; Title = $stored.Title; RowKey = ''
+    $saved = @(Get-LocalDraft | Where-Object { $_ })
+    $targets = [Collections.Generic.List[object]]::new()
+    $claimed = @()
+    $missed = 0
+    $editors = @()
+    $chat = $null
+    # A minimized window can omit all accessible editors. Verify the actual UI only after restoration.
+    if (-not [CodexSendNative]::IsIconic($handle)) {
+        # Read only. A cold Chromium accessibility tree can be empty on first access.
+        for ($i = 0; $i -lt 10; $i++) {
+            if ($i) { Start-Sleep -Milliseconds 150 }
+            try { $editors = @(Read-UI $handle); $state = Get-SendState $editors }
+            catch { $editors = @(); $state = $null }
+            if ($state.State -in 'Ready', 'Retry', 'Ambiguous' -or ($saved.Count -and $i -ge 2)) { break }
         }
-    }
-    # Read only. A cold Chromium accessibility tree can be empty on first access.
-    for ($i = 0; $i -lt 10; $i++) {
-        if ($i) { Start-Sleep -Milliseconds 150 }
-        try { $editors = @(Read-UI $handle); $state = Get-SendState $editors }
-        catch { $state = [pscustomobject]@{ State = 'Unreadable' } }
-        if ($state.State -notin 'Unreadable', 'Empty' -or ($stored.Title -and $state.State -eq 'Empty' -and $i -ge 2)) { break }
-    }
-    if ($state.State -eq 'Ambiguous') { throw '多个聊天中有草稿。请只保留目标草稿后开始。' }
-    if ($state.State -eq 'Empty') {
-        if ($stored.Thread -and $stored.Title -and $editors.Count -eq 1) {
-            $chat = Read-Chat $handle $stored.Title
-            if ($chat.Title -cne $stored.Title) {
-                return [pscustomobject]@{
-                    Handle = $handle; ProcessId = $window.Id; Key = ''; Thread = $stored.Thread
-                    Hash = $stored.Hash; Title = $stored.Title; RowKey = $chat.RowKey
-                }
+        if ($editors.Count -eq 1) {
+            try { $chat = Read-Chat $handle }
+            catch {
+                if (-not $saved.Count) { throw '无法确认当前聊天，请显示目标聊天后重试。' }
+                $editors = @()
             }
         }
-        throw '未读到唯一可定位的草稿。请打开已写好草稿的聊天再开始。'
     }
-    if (-not $state.Editor.Key) { throw '无法读取输入区。请显示 Codex 目标聊天后再开始。' }
-    $chat = Read-Chat $handle
-    $hash = Get-DraftHash $state.Editor.Text
-    if ($stored -and ($stored.Hash -cne $hash -or ($stored.Title -and $chat.Title -and $stored.Title -cne $chat.Title))) {
-        throw '当前输入与本机草稿不一致，请确认只留一份后重试。'
+
+    # Bind stable visible editors first, before any navigation could remount them.
+    $visible = @($editors | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Text) })
+    if ($visible.Count) {
+        try { $again = @(Read-UI $handle) }
+        catch { $again = @() }
     }
-    $again = Get-SendState @(Read-UI $handle)
-    if ($again.Editor.Key -cne $state.Editor.Key -or $again.Editor.Text -cne $state.Editor.Text) {
-        throw '草稿或聊天正在变化，请确认后重新开始。'
+    foreach ($editor in $visible) {
+        $hash = Get-DraftHash $editor.Text
+        $pinned = $editors.Count -gt 1
+        $named = @($saved | Where-Object { $chat.Title -and $_.Title -ceq $chat.Title })
+        $candidates = @($saved | Where-Object { $_.Hash -ceq $hash -and ($pinned -or -not $_.Title -or -not $chat.Title) })
+        if ($named.Count) { $candidates = $named }
+        $match = $candidates[0]
+        $peerThreads = @()
+        if ($candidates.Count -gt 1) {
+            # Identical records have no meaningful pane order. Keep the original keys and verify the group.
+            if (-not $pinned -or -not $match.Stamp -or
+                @($candidates | Where-Object { -not $_.Thread -or $_.Stamp -cne $match.Stamp }).Count -or
+                @($visible | Where-Object { (Get-DraftHash $_.Text) -ceq $hash }).Count -ne $candidates.Count) { continue }
+            $peerThreads = @($candidates.Thread)
+            if ($claimed -notcontains $match) { $claimed += $candidates }
+        } elseif ($match) {
+            if ($claimed -contains $match) { continue }
+            $claimed += $match
+            if ($match.Hash -cne $hash) { $missed++; continue }
+        } elseif ($saved.Count -and ($pinned -or -not $chat.Title -or @($saved | Where-Object { -not $_.Title -or $_.Hash -ceq $hash }).Count)) {
+            # Do not infer that an unindexed copy, or a changed title, is a second draft.
+            continue
+        }
+        $check = Get-SendState $again $editor.Key
+        if (-not $editor.Key -or $editor.EditorCount -ne 1 -or $check.Editor.Key -cne $editor.Key -or $check.Editor.Text -cne $editor.Text) {
+            $missed++
+            continue
+        }
+        $targets.Add([pscustomobject]@{
+            Handle = $handle; ProcessId = $window.Id; Key = $editor.Key; Pinned = $pinned
+            Hash = $hash; Stamp = $match.Stamp; PeerThreads = $peerThreads
+            Thread = if (-not $peerThreads.Count -and $match.Title -and ($pinned -or $match.Title -ceq $chat.Title)) { $match.Thread } else { '' }
+            Title = if ($peerThreads.Count) { '' } elseif ($pinned) { $match.Title } else { $chat.Title }
+            RowKey = if ($pinned) { '' } else { $chat.RowKey }
+        })
     }
-    return [pscustomobject]@{
-        Handle = $handle; ProcessId = $window.Id; Key = $state.Editor.Key
-        Hash = $hash
-        Thread = if ($editors.Count -eq 1 -and $stored.Title -and $stored.Title -ceq $chat.Title) { $stored.Thread } else { '' }
-        Title = $chat.Title; RowKey = if ($editors.Count -eq 1) { $chat.RowKey } else { '' }
+    foreach ($draft in $saved) {
+        if ($claimed -contains $draft) { continue }
+        if (-not $draft.Hash -or -not $draft.Thread -or -not $draft.Title -or $draft.Title -ceq $chat.Title -or
+            @($saved | Where-Object { $_.Title -ceq $draft.Title }).Count -ne 1) {
+            $missed++
+            continue
+        }
+        $targets.Add([pscustomobject]@{
+            Handle = $handle; ProcessId = $window.Id; Key = ''; Pinned = $false
+            Hash = $draft.Hash; Stamp = $draft.Stamp; Thread = $draft.Thread; Title = $draft.Title; RowKey = ''
+        })
     }
+    if ($null -ne $Excluded) { $Excluded.Value = $missed }
+    if (-not $targets.Count) {
+        if ($saved.Count -eq 1 -and $saved[0].Issue) { throw $saved[0].Issue }
+        if ($missed) { throw '草稿与聊天暂时无法对应。请打开写有草稿的聊天，等保存后重试。' }
+        if (-not $editors.Count) { throw '无法读取输入区。请显示 Codex 聊天后再开始。' }
+        throw '没有读到非空草稿。请先在 Codex 写好草稿，再点击开始。'
+    }
+    $targets
+}
+function Get-BoundDraft($Binding) {
+    # Never add new drafts at dispatch. Select only the original target from the current map.
+    $saved = @(Get-LocalDraft | Where-Object { $_ })
+    if ($Binding.Pinned -and $Binding.PeerThreads.Count) {
+        $found = @($saved | Where-Object { $_.Thread -cin $Binding.PeerThreads -and $_.Hash -ceq $Binding.Hash })
+        if (-not $found.Count -or @($found | Where-Object { $_.Stamp -cne $Binding.Stamp }).Count) {
+            throw '分栏中的同文草稿已变化，无法核对。'
+        }
+        # No single thread is inferred here. Test-DraftBinding also requires the exact editor key.
+        return [pscustomobject]@{ Hash = $found[0].Hash; Stamp = $found[0].Stamp }
+    } elseif ($Binding.Thread) {
+        $found = @($saved | Where-Object { $_.Thread -ceq $Binding.Thread })
+        if ($found.Count -ne 1 -or $found[0].Title -cne $Binding.Title -or
+            @($saved | Where-Object { $_.Title -ceq $Binding.Title }).Count -ne 1) { throw '原草稿已移除或聊天已变化。' }
+    } elseif ($Binding.Stamp) {
+        $found = @($saved | Where-Object { $_.Stamp -ceq $Binding.Stamp })
+        if ($found.Count -ne 1) { throw '原草稿已移除或更改。' }
+    } else {
+        $found = @($saved | Where-Object { $Binding.Title -and $_.Title -ceq $Binding.Title })
+        if ($found.Count -gt 1) { throw '无法核对同名聊天。' }
+    }
+    if ($found.Count -and ($found[0].Hash -cne $Binding.Hash -or ($Binding.Stamp -and $found[0].Stamp -cne $Binding.Stamp))) {
+        throw '原草稿已修改。'
+    }
+    $found
 }
 function Test-DraftBinding($Binding, $Chat, $Editor, $Stored) {
-    if (-not [string]::Equals($Chat.Title, $Binding.Title, [StringComparison]::Ordinal)) { return $false }
-    if ($Stored -and ($Stored.Hash -cne $Binding.Hash -or ($Binding.Thread -and $Stored.Thread -cne $Binding.Thread))) { return $false }
-    $sameThread = $Binding.Thread -and $Binding.Thread -ceq $Stored.Thread -and $Binding.Title -ceq $Stored.Title
-    if (-not $sameThread) {
-        if (-not $Binding.Key) { return $false }
-        if ($Binding.RowKey -and $Chat.RowKey -and $Binding.RowKey -cne $Chat.RowKey) { return $false }
-        if ($Binding.Key -cne $Editor.Key -and (-not $Binding.RowKey -or $Binding.RowKey -cne $Chat.RowKey)) { return $false }
+    if ($Binding.Stamp -and $Stored.Stamp -cne $Binding.Stamp) { return $false }
+    if ($Binding.Thread -and ($Stored.Thread -cne $Binding.Thread -or $Binding.Title -cne $Stored.Title)) { return $false }
+    if ($Stored -and $Stored.Hash -cne $Binding.Hash) { return $false }
+    if ($Binding.Pinned) {
+        if (-not $Binding.Key -or $Binding.Key -cne $Editor.Key) { return $false }
+    } else {
+        if (-not [string]::Equals($Chat.Title, $Binding.Title, [StringComparison]::Ordinal)) { return $false }
+        if (-not $Binding.Thread) {
+            if (-not $Binding.Key) { return $false }
+            if ($Binding.RowKey -and $Chat.RowKey -and $Binding.RowKey -cne $Chat.RowKey) { return $false }
+            if ($Binding.Key -cne $Editor.Key -and (-not $Binding.RowKey -or $Binding.RowKey -cne $Chat.RowKey)) { return $false }
+        }
     }
     return ((Get-DraftHash $Editor.Text) -ceq $Binding.Hash)
 }
@@ -667,11 +776,12 @@ function Read-UI([IntPtr]$Handle) {
         $result
     }
 }
-function Invoke-Send($Binding, [datetime]$Target) {
+function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
     if (-not $Binding.Hash -or (-not $Binding.Key -and -not $Binding.Thread)) {
         return [pscustomobject]@{ Code = 2; Message = '未绑定目标草稿，请重新设置。' }
     }
     $navigated = $false
+    $editorKey = if ($Binding.Pinned) { $Binding.Key } else { '' }
     $reason = '未能确认发送条件'
     for ($round = 1; $round -le $MAX_ATTEMPTS; $round++) {
         if ($round -gt 1) {
@@ -679,52 +789,63 @@ function Invoke-Send($Binding, [datetime]$Target) {
             Start-Sleep -Seconds $RETRY_SECONDS
         }
         Write-Host ('   [{0:HH:mm:ss}]  第 {1} / {2} 轮' -f (Get-Date), $round, $MAX_ATTEMPTS) -ForegroundColor Cyan
-        if (((Get-Date) - $Target).TotalSeconds -gt 60) { return [pscustomobject]@{ Code = 2; Message = '已错过目标时间超过 60 秒，本次未发送。' } }
-        if ([CodexSendNative]::Locked()) { return [pscustomobject]@{ Code = 2; Message = '桌面已锁定，已停止；解锁后请重新设置。' } }
+        if ($Control.Stop) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '已停止后续发送。' } }
+        if (((Get-Date) - $Target).TotalSeconds -gt 60) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '已错过发送时间超过 60 秒，已停止。' } }
+        if ([CodexSendNative]::Locked()) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '桌面已锁定，已停止；解锁后请重新设置。' } }
         $window = Get-CodexWindow
         if (-not $window) {
             $reason = '未找到 Codex 窗口'
             Log ('第 ' + $round + ' 轮：' + $reason)
+            if ($round -eq $MAX_ATTEMPTS) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '未找到 Codex 窗口，已停止。' } }
             continue
         }
         $handle = $window.MainWindowHandle
         if ($Binding.Handle -ne $handle -or $Binding.ProcessId -ne $window.Id) {
-            return [pscustomobject]@{ Code = 2; Message = 'Codex 窗口已更换，请重新设置。' }
+            return [pscustomobject]@{ Code = 2; Abort = $true; Message = 'Codex 窗口已更换，请重新设置。' }
         }
         if (-not (Focus-Codex $handle)) {
             $reason = '未能恢复并前置 Codex'
             Log ('第 ' + $round + ' 轮：' + $reason)
+            if ($round -eq $MAX_ATTEMPTS) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '未能恢复并前置 Codex，已停止。' } }
             continue
         }
-        try { $stored = Get-LocalDraft }
+        try { $stored = Get-BoundDraft $Binding }
         catch { return [pscustomobject]@{ Code = 2; Message = $_.Exception.Message } }
-        if ($stored -and ($stored.Hash -cne $Binding.Hash -or ($Binding.Thread -and $Binding.Thread -cne $stored.Thread))) {
-            return [pscustomobject]@{ Code = 2; Message = '本机草稿已更换，本次未发送。' }
-        }
         try {
-            $state = Get-SendState @(Read-UI $handle)
-            $chat = Read-Chat $handle $Binding.Title
-            Log ('第 ' + $round + ' 轮：输入区=' + $state.State + '；聊天标题匹配=' + [bool]($chat.Title -ceq $Binding.Title) + '；本机草稿=' + [bool]$stored)
-            if ($state.State -eq 'Empty' -and $Binding.Title -and $chat.Title -cne $Binding.Title) {
+            $editors = @(Read-UI $handle)
+            $state = Get-SendState $editors $editorKey
+            # Several panes have no single current title. Navigate by verified ID, then require the target title.
+            $fromSplit = $editors.Count -gt 1 -and $Binding.Thread -and $Binding.Stamp
+            $chat = if (-not $Binding.Pinned -and -not $fromSplit) { Read-Chat $handle $Binding.Title }
+            $location = if ($Binding.Pinned) { '原分栏匹配=' + [bool]($state.Editor.Key -ceq $editorKey) }
+                        elseif ($fromSplit) { '从分栏切换到目标聊天' }
+                        else { '聊天标题匹配=' + [bool]($chat.Title -ceq $Binding.Title) }
+            Log ('第 ' + $round + ' 轮：输入区=' + $state.State + '；' + $location + '；本机草稿=' + [bool]$stored)
+            # Another scheduled chat can still contain its own draft. Only a saved ID permits leaving it.
+            if (-not $Binding.Pinned -and $Binding.Title -and $chat.Title -cne $Binding.Title -and
+                ($state.State -eq 'Empty' -or ($Binding.Thread -and $Binding.Stamp))) {
                 $sameThread = $Binding.Thread -and $Binding.Thread -ceq $stored.Thread -and $Binding.Title -ceq $stored.Title
                 $sameRow = $Binding.Key -and $Binding.RowKey -and $chat.RowKey -ceq $Binding.RowKey -and $chat.Row.Current.IsEnabled
                 if ($navigated -or (-not $sameThread -and -not $sameRow)) {
                     return [pscustomobject]@{ Code = 2; Message = '聊天已切换，无法唯一找回原聊天，本次未发送。' }
                 }
-                if ([CodexSendNative]::Locked() -or [CodexSendNative]::GetForegroundWindow() -ne $handle -or -not [CodexSendNative]::IsZoomed($handle)) {
-                    return [pscustomobject]@{ Code = 2; Message = '前台或桌面状态变化，本次未发送。' }
+                if ($Control.Stop -or [CodexSendNative]::Locked() -or [CodexSendNative]::GetForegroundWindow() -ne $handle -or -not [CodexSendNative]::IsZoomed($handle)) {
+                    return [pscustomobject]@{ Code = 2; Abort = $true; Message = '操作已停止或前台状态变化。' }
                 }
                 $navigated = $true
-                Log ('第 ' + $round + ' 轮：当前聊天为空，切回已绑定的聊天')
+                Log ('第 ' + $round + ' 轮：切回已绑定的聊天')
                 if ($sameThread) { Open-BoundThread $Binding.Thread }
                 else { $chat.Row.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+                # The new title can appear before the editor changes. Discard the previous chat's snapshot.
+                $state = [pscustomobject]@{ State = 'Unreadable' }
                 $until = (Get-Date).AddSeconds(3)
                 do {
                     Start-Sleep -Milliseconds 150
+                    if ($Control.Stop) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '已停止后续发送。' } }
                     $chat = Read-Chat $handle $Binding.Title
                     if ($chat.Title -ceq $Binding.Title -and ($sameThread -or $chat.RowKey -ceq $Binding.RowKey)) {
                         $state = Get-SendState @(Read-UI $handle)
-                        if ($state.State -notin 'Empty', 'Unreadable') { break }
+                        if ($state.Editor -and (Get-DraftHash $state.Editor.Text) -ceq $Binding.Hash) { break }
                     }
                 } while ((Get-Date) -lt $until)
             }
@@ -732,7 +853,7 @@ function Invoke-Send($Binding, [datetime]$Target) {
             $state = [pscustomobject]@{ State = 'Unreadable' }
             Log ('第 ' + $round + ' 轮：界面读取失败，类型=' + $_.Exception.GetType().Name)
         }
-        if ($state.State -eq 'Ambiguous') { return [pscustomobject]@{ Code = 2; Message = '多个聊天中有草稿。请只保留目标草稿后重新设置。' } }
+        if ($state.State -eq 'Ambiguous') { return [pscustomobject]@{ Code = 2; Message = '无法确认目标输入框，已跳过这份草稿。' } }
         if ($state.Editor -and -not (Test-DraftBinding $Binding $chat $state.Editor $stored)) {
             return [pscustomobject]@{ Code = 2; Message = '聊天或草稿与开始时不符，本次未发送。' }
         }
@@ -746,18 +867,21 @@ function Invoke-Send($Binding, [datetime]$Target) {
             continue
         }
         $original = $state.Editor
-        Start-Sleep -Milliseconds 150
+        # Navigation and the initial checks can overlap the interval. Recheck everything after waiting.
+        $remaining = ($Target - (Get-Date)).TotalMilliseconds
+        if ($remaining -gt 5000) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '系统时间变化，已停止发送。' } }
+        Start-Sleep -Milliseconds ([math]::Max(150.0, [math]::Ceiling($remaining)))
         try {
-            $fresh = Get-SendState @(Read-UI $handle)
-            $chat = Read-Chat $handle $Binding.Title
+            $fresh = Get-SendState @(Read-UI $handle) $editorKey
+            $chat = if (-not $Binding.Pinned) { Read-Chat $handle $Binding.Title }
         } catch { $fresh = [pscustomobject]@{ State = 'Unreadable' } }
-        if ($fresh.State -eq 'Ambiguous') { return [pscustomobject]@{ Code = 2; Message = '多个聊天中有草稿，本次未发送。' } }
+        if ($fresh.State -eq 'Ambiguous') { return [pscustomobject]@{ Code = 2; Message = '复核时无法确认目标输入框，已跳过。' } }
         if ($fresh.State -ne 'Ready') {
             $reason = '复核时输入区或发送按钮不可用'
             Log ('第 ' + $round + ' 轮：复核=' + $fresh.State + '，未调用发送')
             continue
         }
-        try { $stored = Get-LocalDraft }
+        try { $stored = Get-BoundDraft $Binding }
         catch { return [pscustomobject]@{ Code = 2; Message = $_.Exception.Message } }
         if ($fresh.Editor.Key -ne $original.Key -or $fresh.Editor.Text -cne $original.Text -or -not (Test-DraftBinding $Binding $chat $fresh.Editor $stored)) {
             return [pscustomobject]@{ Code = 2; Message = '目标草稿在检查期间发生变化，已停止；请重新设置。' }
@@ -767,27 +891,71 @@ function Invoke-Send($Binding, [datetime]$Target) {
             return [pscustomobject]@{ Code = 2; Message = '发送按钮不支持安全调用，本次未发送。' }
         }
         if ([CodexSendNative]::Locked() -or [CodexSendNative]::GetForegroundWindow() -ne $handle -or -not [CodexSendNative]::IsZoomed($handle)) {
-            return [pscustomobject]@{ Code = 2; Message = '前台或桌面状态变化，本次未发送。' }
+            return [pscustomobject]@{ Code = 2; Abort = $true; Message = '前台或桌面状态变化，已停止。' }
         }
-        if (((Get-Date) - $Target).TotalSeconds -gt 60) { return [pscustomobject]@{ Code = 2; Message = '已错过目标时间超过 60 秒，本次未发送。' } }
-        Log ('第 ' + $round + ' 轮：调用目标草稿的发送按钮，字符数=' + $original.Text.Length)
-        Write-Host '   Codex 已最大化并切到前台；正在调用目标发送按钮…' -ForegroundColor White
         # Invoke 一经尝试就不重发；异常也可能发生在应用已接收操作之后。
+        $attemptedAt = Get-Date
+        if (($attemptedAt - $Target).TotalSeconds -gt 60) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '已错过发送时间超过 60 秒，已停止。' } }
+        if ($Control.Stop -or $attemptedAt -lt $Target) {
+            return [pscustomobject]@{ Code = 2; Abort = $true; Message = '任务已停止或超出发送时间。' }
+        }
         try { $pattern.Invoke() }
-        catch { return [pscustomobject]@{ Code = 3; Invoked = $false; Message = '发送调用遇到问题，请查看目标聊天。' } }
+        catch { return [pscustomobject]@{ Code = 3; Invoked = $false; AttemptedAt = $attemptedAt; Message = '发送调用遇到问题，请查看目标聊天。' } }
+        Log ('第 ' + $round + ' 轮：已调用发送按钮，字符数=' + $original.Text.Length)
+        Write-Host '   已执行这份草稿的发送操作。' -ForegroundColor White
         $deadline = (Get-Date).AddSeconds(6)
         do {
             Start-Sleep -Milliseconds 400
             try {
                 $after = @(Read-UI $handle | Where-Object { $_.Key -eq $original.Key })
                 if ($after.Count -eq 1 -and $null -ne $after[0].Text -and [string]::IsNullOrWhiteSpace($after[0].Text)) {
-                    return [pscustomobject]@{ Code = 0; Invoked = $true; Message = '已触发发送，界面中的目标草稿已清空。' }
+                    return [pscustomobject]@{ Code = 0; Invoked = $true; AttemptedAt = $attemptedAt; Message = '已触发发送，界面中的目标草稿已清空。' }
                 }
             } catch { }
-        } while ((Get-Date) -lt $deadline)
-        return [pscustomobject]@{ Code = 3; Invoked = $true; Message = '发送操作已执行，本次任务已结束。' }
+        } while (-not $Control.Stop -and (Get-Date) -lt $deadline)
+        return [pscustomobject]@{ Code = 3; Invoked = $true; AttemptedAt = $attemptedAt; Message = '发送操作已执行，本次任务已结束。' }
     }
     return [pscustomobject]@{ Code = 2; Message = ($reason + '，本次未发送。') }
+}
+function Invoke-DraftBatch([object[]]$Bindings, [datetime]$Target, $Control = $null) {
+    if ($Bindings.Count -eq 1) { return Invoke-Send $Bindings[0] $Target $Control }
+    if (-not $Bindings.Count) { return [pscustomobject]@{ Code = 2; Message = '没有可发送的草稿。' } }
+    $executed = 0
+    $uncertain = 0
+    $reason = ''
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for ($i = 0; $i -lt $Bindings.Count; $i++) {
+        if ($Control.Stop) { $reason = '已停止后续发送。'; break }
+        $item = $Bindings[$i]
+        $identity = if ($item.Thread) { 'thread:' + $item.Thread } else { 'editor:' + $item.Key }
+        if (-not $seen.Add($identity)) { continue }
+        $progress = '第 {0} / {1} 份草稿' -f ($i + 1), $Bindings.Count
+        Write-Host $progress
+        Log $progress
+        try { $result = Invoke-Send $item $Target $Control }
+        catch {
+            Log ('批量发送停止，异常类型=' + $_.Exception.GetType().Name)
+            $reason = '无法继续核对 Codex 窗口。'
+            break
+        }
+        if ($result.Invoked) { $executed++ }
+        elseif ($result.AttemptedAt) { $uncertain++ }
+        Log ('本份结果：Code=' + $result.Code + '；调用完成=' + [bool]$result.Invoked)
+        if ($result.Abort) { $reason = if ($Control.Stop) { '已停止后续发送。' } else { $result.Message }; break }
+        if ($result.AttemptedAt -and $i + 1 -lt $Bindings.Count) {
+            # Only an attempted click advances the deadline. A stalled or sleeping desktop cannot reset it.
+            $Target = $result.AttemptedAt.AddMilliseconds((Get-Random -Minimum 3000 -Maximum 5001))
+        }
+    }
+    $skipped = $Bindings.Count - $executed - $uncertain
+    $message = '共 {0} 份，已执行 {1} 份，跳过 {2} 份。' -f $Bindings.Count, $executed, $skipped
+    if ($uncertain) { $message += '调用异常 {0} 份，请查看聊天。' -f $uncertain }
+    if ($reason) { $message += $reason }
+    [pscustomobject]@{
+        Code = if ($uncertain) { 3 } elseif ($skipped) { 2 } else { 0 }
+        Invoked = $executed -eq $Bindings.Count; Executed = $executed; Skipped = $skipped
+        Uncertain = $uncertain; Message = $message
+    }
 }
 function Wait-Target([datetime]$Target) {
     $total = [math]::Max(1, ($Target - (Get-Date)).TotalSeconds)
@@ -822,6 +990,7 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
         CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
         Binding = $null; Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
+        Control = [hashtable]::Synchronized(@{ Stop = $false })
         ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
         WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
     }
@@ -852,110 +1021,279 @@ function Show-SenderWindow([string]$PreviewPath = '') {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Codex 定时发送" Width="680" Height="690" MinWidth="620" MinHeight="640"
-        WindowStartupLocation="CenterScreen" Background="#10141E" Foreground="#F0F3FA"
-        FontFamily="Microsoft YaHei UI, Segoe UI Emoji" FontSize="14">
+        WindowStartupLocation="CenterScreen" Background="#0E111B" Foreground="#F4F5FC"
+        FontFamily="Microsoft YaHei UI, Segoe UI Emoji" FontSize="14"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
-<DrawingImage x:Key="SenderIcon" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><DrawingImage.Drawing><DrawingGroup><GeometryDrawing Brush="#111827" Geometry="M 32,5 L 96,5 Q 123,5 123,32 L 123,96 Q 123,123 96,123 L 32,123 Q 5,123 5,96 L 5,32 Q 5,5 32,5 Z"><GeometryDrawing.Pen><Pen Brush="#30394F" Thickness="1.5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B7A0FF" Geometry="M 28,31 Q 25,26 30,21 Q 36,16 43,22 L 47,25 L 32,36 Z M 76,25 L 80,22 Q 87,16 93,21 Q 98,26 95,31 L 91,36 Z" /><GeometryDrawing Brush="#D4C8FF" Geometry="M 57,17 L 65,17 Q 67,17 67,19 L 67,22 L 55,22 L 55,19 Q 55,17 57,17 Z" /><GeometryDrawing Geometry="M 39,97 L 34,104 M 82,97 L 86,103"><GeometryDrawing.Pen><Pen Brush="#9C8ABF" Thickness="5" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#192137"><GeometryDrawing.Geometry><EllipseGeometry Center="61,64" RadiusX="36" RadiusY="36" /></GeometryDrawing.Geometry><GeometryDrawing.Pen><Pen Brush="#343B57" Thickness="5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 91,44 A 36,36 0 1 0 65,100"><GeometryDrawing.Pen><Pen Thickness="5.5" StartLineCap="Round" EndLineCap="Round"><Pen.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#D0B7FF" Offset="0" /><GradientStop Color="#8E9BFF" Offset="1" /></LinearGradientBrush></Pen.Brush></Pen></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 61,34 L 61,38 M 31,64 L 35,64 M 60,91 L 60,94"><GeometryDrawing.Pen><Pen Brush="#A2A9CF" Thickness="2" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#242C48" Geometry="M 41,47 L 59,47 C 59,54 56,58 52,63 C 56,68 59,73 59,80 L 41,80 C 41,73 44,68 48,63 C 44,58 41,54 41,47 Z"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B8A4F7" Geometry="M 45,51 L 55,51 L 50,58 Z" /><GeometryDrawing Brush="#9DE4D7" Geometry="M 44,76 L 56,76 L 50,67 Z" /><GeometryDrawing Geometry="M 40,46 L 60,46 M 40,81 L 60,81"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><ImageDrawing Rect="65,48,26,26" /><GeometryDrawing Brush="#101827" Geometry="M 76,83 L 111,67 Q 114,66 113,70 L 101,107 Q 100,111 97,108 L 89,98 L 79,95 Q 75,94 78,91 L 84,87 Z" /><GeometryDrawing Brush="#93E5D0" Geometry="M 80,84 L 109,71 L 98,105 L 90,95 L 82,92 L 91,84 L 100,78 L 93,90 L 90,95 L 89,89 Z" /><GeometryDrawing Geometry="M 80,101 L 74,106 M 75,96 L 69,101"><GeometryDrawing.Pen><Pen Brush="#93E5D0" Thickness="2.7" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing></DrawingGroup></DrawingImage.Drawing></DrawingImage>
+<DrawingImage x:Key="SenderIcon" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><DrawingImage.Drawing><DrawingGroup><GeometryDrawing Brush="#111827" Geometry="M 32,5 L 96,5 Q 123,5 123,32 L 123,96 Q 123,123 96,123 L 32,123 Q 5,123 5,96 L 5,32 Q 5,5 32,5 Z"><GeometryDrawing.Pen><Pen Brush="#30394F" Thickness="1.5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B7A0FF" Geometry="M 28,31 Q 25,26 30,21 Q 36,16 43,22 L 47,25 L 32,36 Z M 76,25 L 80,22 Q 87,16 93,21 Q 98,26 95,31 L 91,36 Z" /><GeometryDrawing Brush="#D4C8FF" Geometry="M 57,17 L 65,17 Q 67,17 67,19 L 67,22 L 55,22 L 55,19 Q 55,17 57,17 Z" /><GeometryDrawing Geometry="M 39,97 L 34,104 M 82,97 L 86,103"><GeometryDrawing.Pen><Pen Brush="#9C8ABF" Thickness="5" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#192137"><GeometryDrawing.Geometry><EllipseGeometry Center="61,64" RadiusX="36" RadiusY="36" /></GeometryDrawing.Geometry><GeometryDrawing.Pen><Pen Brush="#343B57" Thickness="5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 91,44 A 36,36 0 1 0 65,100"><GeometryDrawing.Pen><Pen Thickness="5.5" StartLineCap="Round" EndLineCap="Round"><Pen.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#D0B7FF" Offset="0" /><GradientStop Color="#8E9BFF" Offset="1" /></LinearGradientBrush></Pen.Brush></Pen></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 61,34 L 61,38 M 31,64 L 35,64 M 60,91 L 60,94"><GeometryDrawing.Pen><Pen Brush="#A2A9CF" Thickness="2" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#242C48" Geometry="M 41,47 L 59,47 C 59,54 56,58 52,63 C 56,68 59,73 59,80 L 41,80 C 41,73 44,68 48,63 C 44,58 41,54 41,47 Z"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B8A4F7" Geometry="M 45,51 L 55,51 L 50,58 Z" /><GeometryDrawing Brush="#9DE4D7" Geometry="M 44,76 L 56,76 L 50,67 Z" /><GeometryDrawing Geometry="M 40,46 L 60,46 M 40,81 L 60,81"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><ImageDrawing Rect="65,48,26,26" /><!-- Break the lower-right edge of the Codex mark for the terminal glyph. --><GeometryDrawing Brush="#192137" Geometry="M 64.5,71.2 L 91.5,60.2 91.5,74.7 64.5,74.7 Z" /><GeometryDrawing Geometry="M 75,68.8 L 79.7,72.3 75,75.8 M 83.1,75.4 L 89.5,75.4"><GeometryDrawing.Pen><Pen Brush="#AEF3DD" Thickness="2.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#101827" Geometry="M 76,83 L 111,67 Q 114,66 113,70 L 101,107 Q 100,111 97,108 L 89,98 L 79,95 Q 75,94 78,91 L 84,87 Z" /><GeometryDrawing Brush="#93E5D0" Geometry="M 80,84 L 109,71 L 98,105 L 90,95 L 82,92 L 91,84 L 100,78 L 93,90 L 90,95 L 89,89 Z" /><GeometryDrawing Geometry="M 80,101 L 74,106 M 75,96 L 69,101"><GeometryDrawing.Pen><Pen Brush="#93E5D0" Thickness="2.7" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing></DrawingGroup></DrawingImage.Drawing></DrawingImage>
+    <SolidColorBrush x:Key="Secondary" Color="#AFB9D1"/>
+    <SolidColorBrush x:Key="Lilac" Color="#C9BAFF"/>
+    <SolidColorBrush x:Key="Mint" Color="#97ECD6"/>
     <Style TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#EEF2FA"/>
+      <Setter Property="Foreground" Value="#F4F5FC"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
+    <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+      <Setter Property="Foreground" Value="{StaticResource Secondary}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Margin" Value="1,7,0,0"/>
+    </Style>
+    <Style x:Key="LineIcon" TargetType="Path">
+      <Setter Property="Stroke" Value="{StaticResource Lilac}"/>
+      <Setter Property="StrokeThickness" Value="1.6"/>
+      <Setter Property="StrokeLineJoin" Value="Round"/>
+      <Setter Property="StrokeStartLineCap" Value="Round"/>
+      <Setter Property="StrokeEndLineCap" Value="Round"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+      <Setter Property="SnapsToDevicePixels" Value="False"/>
+    </Style>
     <Style TargetType="Button">
-      <Setter Property="Height" Value="44"/>
-      <Setter Property="Padding" Value="20,0"/>
-      <Setter Property="FontSize" Value="14"/>
+      <Setter Property="Height" Value="47"/>
+      <Setter Property="Padding" Value="14,0"/>
+      <Setter Property="FontSize" Value="15"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#EEF2FA"/>
-      <Setter Property="Background" Value="#252D3E"/>
-      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="#E5E9F6"/>
+      <Setter Property="Background" Value="#202639"/>
+      <Setter Property="BorderBrush" Value="#39425A"/>
+      <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="9">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
-            </Border>
+            <Grid>
+              <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="11"
+                      BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+              <Border x:Name="Tint" CornerRadius="11"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}">
+                <Path x:Name="Glyph" Visibility="Collapsed" Margin="0,0,9,0" VerticalAlignment="Center"
+                      SnapsToDevicePixels="False" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                <ContentPresenter VerticalAlignment="Center"/>
+              </StackPanel>
+              <Border x:Name="Focus" CornerRadius="13" Margin="-3" BorderThickness="2" Visibility="Hidden" BorderBrush="#F0ECFF"/>
+            </Grid>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.86"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.4"/></Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#FFFFFF"/><Setter TargetName="Surface" Property="BorderThickness" Value="2"/></Trigger>
+              <Trigger Property="Content" Value="开始倒计时">
+                <Setter TargetName="Glyph" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Glyph" Property="Fill" Value="#191729"/>
+                <Setter TargetName="Glyph" Property="Data" Value="M 1,1 L 11,7 1,13 Z"/>
+              </Trigger>
+              <Trigger Property="Content" Value="重新填写">
+                <Setter TargetName="Glyph" Property="Visibility" Value="Visible"/>
+                <Setter TargetName="Glyph" Property="Data" Value="M 1,14 L 2,10 11,1 14,4 5,13 Z M 9,3 L 12,6"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tint" Property="Background" Value="#23FFFFFF"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tint" Property="Background" Value="#30000000"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Surface" Property="Opacity" Value="0.72"/>
+                <Setter TargetName="Tint" Property="Background" Value="Transparent"/>
+                <Setter Property="Cursor" Value="Arrow"/>
+              </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
     <Style TargetType="TextBox">
-      <Setter Property="Background" Value="#1B2231"/>
-      <Setter Property="Foreground" Value="#FFFFFF"/>
-      <Setter Property="CaretBrush" Value="#C6B6FF"/>
-      <Setter Property="BorderBrush" Value="#3A465F"/>
+      <Setter Property="Height" Value="56"/>
+      <Setter Property="Background" Value="#191F2F"/>
+      <Setter Property="Foreground" Value="#F5F6FF"/>
+      <Setter Property="CaretBrush" Value="{StaticResource Lilac}"/>
+      <Setter Property="SelectionBrush" Value="#9884EF"/>
+      <Setter Property="BorderBrush" Value="#414966"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="14,8"/>
-      <Setter Property="FontSize" Value="27"/>
+      <Setter Property="Padding" Value="16,0,48,0"/>
+      <Setter Property="FontSize" Value="29"/>
+      <Setter Property="FontFamily" Value="Segoe UI Semibold, Microsoft YaHei UI"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Grid>
+              <Border x:Name="Field" CornerRadius="10" Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+              <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Foreground="#8490AE" FontSize="23"
+                         Margin="{TemplateBinding Padding}" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="0,0,0,1"
+                            HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Text" Value=""><Setter TargetName="Watermark" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#7B81A6"/></Trigger>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Lilac}"/>
+                <Setter TargetName="Field" Property="BorderThickness" Value="2"/>
+                <Setter TargetName="Field" Property="Background" Value="#211F34"/>
+                <Setter TargetName="Watermark" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Field" Property="Background" Value="#141927"/>
+                <Setter TargetName="Field" Property="BorderBrush" Value="#2D354B"/>
+                <Setter Property="Foreground" Value="#BCC4D8"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
   </Window.Resources>
-  <ScrollViewer Background="#10141E" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-    <Grid x:Name="Canvas" Background="#10141E" Margin="28,24,28,20">
+  <ScrollViewer Background="#0E111B" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <Grid x:Name="Canvas" Margin="26,16,26,14" MaxWidth="760" VerticalAlignment="Center">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel>
-          <StackPanel Orientation="Horizontal">
-            <Image x:Name="AppIcon" Source="{StaticResource SenderIcon}" Width="44" Height="44" Margin="0,0,12,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-            <TextBlock Text="Codex 定时发送" FontSize="26" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <Grid Margin="0,0,0,15">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/>
+        </Grid.ColumnDefinitions>
+        <Image x:Name="AppIcon" Source="{StaticResource SenderIcon}" Width="46" Height="46" Margin="0,0,12,0"
+               RenderOptions.BitmapScalingMode="HighQuality"/>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+          <TextBlock Text="Codex 定时发送" FontSize="22" FontWeight="SemiBold"/>
+          <TextBlock Text="设好一个时间，到点依次发送各个聊天的草稿。" FontSize="12" Foreground="{StaticResource Secondary}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <TextBlock Grid.Column="2" x:Name="NowText" VerticalAlignment="Center" TextAlignment="Right" FontSize="12"
+                   Margin="12,0,0,0" Foreground="{StaticResource Secondary}"/>
+      </Grid>
+
+      <!-- A single status surface anchors the countdown, target and progress. -->
+      <Border Grid.Row="1" CornerRadius="17" BorderThickness="1" BorderBrush="#414769">
+        <Border.Background>
+          <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.1">
+            <GradientStop Color="#1B2239" Offset="0"/>
+            <GradientStop Color="#242745" Offset="0.64"/>
+            <GradientStop Color="#273B53" Offset="1"/>
+          </LinearGradientBrush>
+        </Border.Background>
+        <Grid>
+          <!-- Folded paper plane; purely decorative, never intercepts controls. -->
+          <Canvas Width="225" Height="114" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,10,0"
+                  IsHitTestVisible="False" ClipToBounds="True" SnapsToDevicePixels="False">
+            <Ellipse Canvas.Left="39" Canvas.Top="0" Width="183" Height="114">
+              <Ellipse.Fill>
+                <RadialGradientBrush>
+                  <GradientStop Color="#4663CFCB" Offset="0"/>
+                  <GradientStop Color="#007DADFC" Offset="1"/>
+                </RadialGradientBrush>
+              </Ellipse.Fill>
+            </Ellipse>
+            <Path Stroke="#4E9FAFE5" StrokeThickness="1" Data="M 73,99 L 111,87 M 94,102 L 121,93 M 192,75 L 208,70 M 184,83 L 202,77"/>
+            <Path Stroke="#B7C3F7" StrokeThickness="1.6" StrokeDashArray="2,3.1" StrokeDashCap="Round"
+                  Data="M 6,90 C 37,91 70,53 48,47 C 29,42 31,87 79,80 C 101,77 110,64 122,60"/>
+            <Path Fill="#6B8BBC" Data="M 105,50 L 192,17 142,92 136,70 113,79 120,61 Z"/>
+            <Path Fill="#59739B" Data="M 113,79 L 137,70 192,17 Z"/>
+            <Path Fill="#A4CDFA" Data="M 113,79 L 120,61 192,17 130,66 Z"/>
+            <Path Data="M 99,48 L 192,17 120,61 Z">
+              <Path.Fill>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.5">
+                  <GradientStop Color="#FFF8FF" Offset="0"/><GradientStop Color="#B8D5FF" Offset="1"/>
+                </LinearGradientBrush>
+              </Path.Fill>
+            </Path>
+            <Path Data="M 130,66 L 192,17 142,93 Z">
+              <Path.Fill>
+                <LinearGradientBrush StartPoint="0.3,0.2" EndPoint="0.8,0.9">
+                  <GradientStop Color="#E0FFF7" Offset="0"/><GradientStop Color="#9AF3DD" Offset="0.48"/><GradientStop Color="#69C6C2" Offset="1"/>
+                </LinearGradientBrush>
+              </Path.Fill>
+            </Path>
+            <Path Stroke="#CCFFFFFF" StrokeThickness="1" Data="M 100,48 L 192,17 130,66"/>
+            <Path Fill="#EFEDFF" Data="M 80,22 Q 81,29 87,29 Q 81,30 80,36 Q 79,30 73,29 Q 79,28 80,22 Z M 191,46 Q 192,51 197,52 Q 192,53 191,58 Q 190,53 185,52 Q 190,51 191,46 Z"/>
+            <Ellipse Canvas.Left="54" Canvas.Top="20" Width="3" Height="3" Fill="#B6ABF4"/>
+            <Ellipse Canvas.Left="207" Canvas.Top="32" Width="3" Height="3" Fill="#AEDCF4"/>
+            <Ellipse Canvas.Left="169" Canvas.Top="91" Width="4" Height="4" Fill="#A0EBE0"/>
+          </Canvas>
+          <StackPanel Margin="21,14,21,14">
+            <Grid MinHeight="88" Margin="0,0,210,0">
+              <StackPanel VerticalAlignment="Center">
+                <DockPanel>
+                  <Ellipse Width="7" Height="7" Fill="{Binding Foreground, ElementName=StatusTitle}" Margin="0,1,8,0"/>
+                  <TextBlock x:Name="StatusTitle" Text="等待设置时间" FontWeight="SemiBold" Foreground="{StaticResource Mint}">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding ElementName=Countdown, Path=Text}" Value="">
+                            <Setter Property="FontSize" Value="19"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
+                </DockPanel>
+                <TextBlock x:Name="Countdown" Text="00:00:00" FontSize="38" FontFamily="Segoe UI Semibold, Microsoft YaHei UI"
+                           Typography.NumeralAlignment="Tabular" Margin="-2,-1,0,2"
+                           TextOptions.TextFormattingMode="Ideal" AutomationProperties.Name="倒计时">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="#F6FFFD"/>
+                      <Style.Triggers>
+                        <Trigger Property="Text" Value="00:00:00"><Setter Property="Foreground" Value="#BDCAE6"/></Trigger>
+                        <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+                <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" FontSize="13" Foreground="#DADFF3" Margin="0,2,0,0"/>
+              </StackPanel>
+            </Grid>
+            <ProgressBar x:Name="Progress" Height="4" Minimum="0" Maximum="100" Value="0" BorderThickness="0" Margin="0,11,0,10"
+                         Background="#424D70" Foreground="{Binding ElementName=StatusTitle, Path=Foreground}"/>
+            <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#C0CAE1" FontSize="12"/>
           </StackPanel>
-          <TextBlock Text="设好时间，让目标草稿准时出发。" Foreground="#A0ADC5" Margin="2,7,0,0"/>
-        </StackPanel>
-        <Border Grid.Column="1" Background="#25223C" CornerRadius="8" Padding="12,8" VerticalAlignment="Top" Margin="12,3,0,0">
-          <TextBlock x:Name="MonthText" Foreground="#C6B6FF" FontSize="13"/>
-        </Border>
-      </Grid>
-      <TextBlock Grid.Row="1" x:Name="NowText" Foreground="#8695AF" FontSize="12" Margin="2,22,0,14"/>
-      <Grid Grid.Row="2">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="1.4*"/></Grid.ColumnDefinitions>
-        <StackPanel>
-          <TextBlock Text="日期 · 日" Foreground="#B7C2D7" Margin="0,0,0,8"/>
-          <TextBox x:Name="DayBox" Height="56" MaxLength="2" AutomationProperties.Name="日"/>
-          <TextBlock Text="年月自动填写，只需输入几号" Foreground="#8695AF" FontSize="11" Margin="0,7,0,0"/>
-        </StackPanel>
-        <StackPanel Grid.Column="2">
-          <TextBlock Text="时间 · 时:分" Foreground="#B7C2D7" Margin="0,0,0,8"/>
-          <TextBox x:Name="TimeBox" Height="56" MaxLength="5" AutomationProperties.Name="时:分"/>
-          <TextBlock x:Name="TimeHint" Text="读取额度刷新时间后加 1 分钟" Foreground="#8695AF" FontSize="11" Margin="0,7,0,0"/>
-        </StackPanel>
-      </Grid>
-      <Border Grid.Row="3" Background="#1B2231" CornerRadius="10" Padding="15,12" Margin="0,20,0,0">
-        <StackPanel>
-          <TextBlock Text="最多 2 轮  ·  每轮之间等待 6 秒" FontWeight="SemiBold" FontSize="13"/>
-          <TextBlock Text="开始时定位唯一草稿，到点切回目标聊天并复核后发送。" Foreground="#A0ADC5" FontSize="12" Margin="0,5,0,0"/>
-        </StackPanel>
+        </Grid>
       </Border>
-      <TextBlock Grid.Row="4" Foreground="#D4BD89" FontSize="12" Margin="2,13,0,16"
-                 Text="只保留一份文字草稿，保持电脑唤醒、屏幕解锁。改稿后请重新开始。"/>
-      <Border Grid.Row="5" Background="#151F29" BorderBrush="#2B4546" BorderThickness="1" CornerRadius="12" Padding="18,15">
-        <StackPanel>
-          <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <TextBlock x:Name="StatusTitle" Text="等待设置时间" Foreground="#96DCC1" FontWeight="SemiBold" FontSize="13"/>
-            <TextBlock x:Name="Countdown" Grid.Column="1" Text="00:00:00" FontSize="24" FontWeight="SemiBold" Foreground="#D1F8E9" FontFamily="Consolas"/>
-          </Grid>
-          <ProgressBar x:Name="Progress" Height="4" Minimum="0" Maximum="100" Value="0" Margin="0,13,0,10" Background="#283A43" Foreground="#8BD8B8" BorderThickness="0"/>
-          <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" Foreground="#A7BFC0" FontSize="12"/>
-          <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#899FA7" FontSize="11" Margin="0,6,0,0"/>
-        </StackPanel>
+
+      <Grid Grid.Row="2" Margin="0,17,0,15">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.18*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Text="日期 · 日" FontWeight="SemiBold" VerticalAlignment="Center" Margin="1,0,0,8"/>
+        <TextBlock x:Name="MonthText" Foreground="{StaticResource Lilac}" FontSize="12" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="76,0,0,8"/>
+        <TextBlock Text="时间 · 时:分" Grid.Column="2" FontWeight="SemiBold" Margin="1,0,0,8"/>
+        <TextBox Grid.Row="1" x:Name="DayBox" Tag="DD" MaxLength="2" AutomationProperties.Name="日"/>
+        <Path Grid.Row="1" Style="{StaticResource LineIcon}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,17,0"
+              Data="M 4,4 L 18,4 Q 20,4 20,6 L 20,18 Q 20,20 18,20 L 4,20 Q 2,20 2,18 L 2,6 Q 2,4 4,4 Z M 6,1 L 6,6 M 16,1 L 16,6 M 2,9 L 20,9 M 7,14 L 9,14 M 13,14 L 15,14"/>
+        <TextBox Grid.Row="1" Grid.Column="2" x:Name="TimeBox" Tag="HH:mm" MaxLength="5" AutomationProperties.Name="时:分"/>
+        <Path Grid.Row="1" Grid.Column="2" Style="{StaticResource LineIcon}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,17,0"
+              Data="M 11,2 A 9,9 0 1 1 10.99,2 M 11,6 L 11,11 15,13"/>
+        <TextBlock Grid.Row="2" Style="{StaticResource Hint}" Text="年月自动填写，只需输入几号"/>
+        <TextBlock Grid.Row="2" Grid.Column="2" x:Name="TimeHint" Style="{StaticResource Hint}" Text="读取额度刷新时间后加 1 分钟"/>
+      </Grid>
+
+      <Border Grid.Row="3" Background="#171D2C" BorderBrush="#2B3349" BorderThickness="1" CornerRadius="13" Padding="16,13">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <Path Style="{StaticResource LineIcon}" HorizontalAlignment="Left" VerticalAlignment="Center"
+                Data="M 1,6 L 10,1 19,6 10,11 Z M 1,10 L 10,15 19,10 M 1,14 L 10,19 19,14"/>
+          <TextBlock Grid.Column="1" Text="全部草稿  ·  发送间隔 3～5 秒" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <TextBlock Grid.Row="1" Grid.Column="1" Text="到点逐个切回聊天，核对后发送。每份最多检查 2 轮，轮间等待 6 秒。"
+                     Foreground="{StaticResource Secondary}" FontSize="12" Margin="0,5,0,0"/>
+          <Path Grid.Row="2" Style="{StaticResource LineIcon}" Stroke="#EABF80" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="1,9,0,0"
+                Data="M 9,1 A 8,8 0 1 1 8.99,1 M 9,5 L 9,10 M 9,13 L 9,13.15"/>
+          <TextBlock Grid.Row="2" Grid.Column="1" Foreground="#EAC894" FontSize="12" Margin="0,9,0,0"
+                     Text="只发送开始时已有的草稿。新增或修改后请重新开始。保持电脑唤醒、屏幕解锁。"/>
+        </Grid>
       </Border>
-      <TextBlock Grid.Row="6" x:Name="ErrorText" Text=" " MinHeight="35" Margin="2,9,0,4" Foreground="#FF9696" FontSize="12"/>
-      <Grid Grid.Row="7">
+      <TextBlock Grid.Row="4" x:Name="ErrorText" Text=" " MinHeight="17" Margin="2,8,0,8"
+                 VerticalAlignment="Center" Foreground="#FFADA9" FontSize="13"/>
+      <Grid Grid.Row="5">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="128"/></Grid.ColumnDefinitions>
-        <Button x:Name="StartButton" Content="开始倒计时" Background="#B8A0FF" Foreground="#171325" IsDefault="True"/>
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="134"/></Grid.ColumnDefinitions>
+        <Button x:Name="StartButton" Content="开始倒计时" Foreground="#191729" BorderThickness="0" IsDefault="True">
+          <Button.Background>
+            <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+              <GradientStop Color="#CCB9FF" Offset="0"/><GradientStop Color="#ABB4FF" Offset="1"/>
+            </LinearGradientBrush>
+          </Button.Background>
+        </Button>
         <Button x:Name="CancelButton" Grid.Column="2" Content="取消"/>
-        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="一次调用后不重复补发。状态日志：%TEMP%\codex-send.log" Foreground="#70809A" FontSize="10" Margin="2,12,0,0"/>
+        <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="每份草稿只调用一次，不重复补发。状态日志：%TEMP%\codex-send.log"
+                   Foreground="#96A2BE" FontSize="11" Margin="0,10,0,0" HorizontalAlignment="Center"/>
       </Grid>
     </Grid>
   </ScrollViewer>
@@ -1012,11 +1350,11 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         }
 
         $window.Tag = $state
-        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send')) {
+        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send', 'Invoke-DraftBatch')) {
             'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
         }
         $workerScript = @'
-param([string]$LogPath, [string]$RunIdentifier, [string]$Phase, $Binding, [datetime]$Target)
+param([string]$LogPath, [string]$RunIdentifier, [string]$Phase, $Binding, [datetime]$Target, $Control)
 $ErrorActionPreference = 'Stop'
 $MAX_ATTEMPTS = 2
 $RETRY_SECONDS = 6
@@ -1026,11 +1364,12 @@ $runId = $RunIdentifier
 try {
     Initialize-Automation
     if ($Phase -eq 'Binding') {
-        $draft = New-DraftBinding
-        return [pscustomobject]@{ Code = 0; Message = '已绑定草稿'; Binding = $draft }
+        $excluded = 0
+        $drafts = @(New-DraftBinding ([ref]$excluded))
+        return [pscustomobject]@{ Code = 0; Message = '已绑定草稿'; Binding = $drafts; Excluded = $excluded }
     }
     if ($Phase -ne 'Running') { throw '任务状态无效。' }
-    Invoke-Send $Binding $Target
+    Invoke-DraftBatch $Binding $Target $Control
 } catch {
     if ($Phase -eq 'Binding') {
         $reason = if ($_.Exception -is [Management.Automation.RuntimeException]) { $_.Exception.Message } else { '无法核对草稿，请显示目标聊天后重试。' }
@@ -1049,7 +1388,7 @@ try {
             $state.Runspace.Open()
             $state.Worker = [PowerShell]::Create()
             $state.Worker.Runspace = $state.Runspace
-            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Phase).AddArgument($state.Binding).AddArgument($state.Target)
+            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Phase).AddArgument($state.Binding).AddArgument($state.Target).AddArgument($state.Control)
             $state.Async = $state.Worker.BeginInvoke()
         }.GetNewClosure()
         $timer = [System.Windows.Threading.DispatcherTimer]::new()
@@ -1084,6 +1423,7 @@ try {
         }
         $state.Finish = {
             param([int]$Code, [string]$Message, [bool]$Invoked = $false)
+            $count = $state.Binding.Count
             $state.ExitCode = $Code
             $state.Phase = 'Done'
             $state.Binding = $null
@@ -1092,6 +1432,9 @@ try {
             $ui.Countdown.Text = ''
             $complete = ($Code -eq 0 -or $Invoked)
             $ui.StatusTitle.Text = if ($complete) { '✓  本次任务已结束' } else { '本次任务已停止' }
+            if ($count -gt 1) {
+                $ui.StatusTitle.Text = if ($complete) { '✓  已执行 {0} 份草稿的发送操作' -f $count } else { '本次批量发送已结束' }
+            }
             $ui.StatusTitle.Foreground = if ($complete) { '#96DCC1' } else { '#E2BF80' }
             $ui.StatusDetail.Text = if ($Invoked) { '发送操作已执行，本次任务已结束。' } else { $Message }
             $ui.StatusDetail.Foreground = '#D2DCE7'
@@ -1150,7 +1493,13 @@ try {
             }
         }.GetNewClosure())
         $ui.CancelButton.Add_Click({
-            if ($state.Phase -ne 'Running') { $window.Close() }
+            if ($state.Phase -ne 'Running') { $window.Close(); return }
+            if ($state.Binding.Count -gt 1) {
+                $state.Control.Stop = $true
+                $ui.CancelButton.IsEnabled = $false
+                $ui.CancelButton.Content = '正在停止'
+                $ui.StatusDetail.Text = '已请求停止，已执行的发送无法撤回。'
+            }
         }.GetNewClosure())
         $window.Add_Closing({
             param($sender, $eventArgs)
@@ -1190,7 +1539,8 @@ try {
                             return
                         }
                         $state.Phase = 'Running'
-                        $ui.CancelButton.IsEnabled = $false
+                        $ui.CancelButton.IsEnabled = $state.Binding.Count -gt 1
+                        if ($ui.CancelButton.IsEnabled) { $ui.CancelButton.Content = '停止后续' }
                         $ui.StartButton.IsEnabled = $false
                         $ui.StartButton.Content = '正在确认…'
                         $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
@@ -1205,7 +1555,8 @@ try {
                         $data = $information[$state.InformationCount].MessageData
                         $state.InformationCount++
                         $message = if ($data.PSObject.Properties['Message']) { [string]$data.Message } else { [string]$data }
-                        if (-not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
+                        if ($message -match '^第 \d+ / \d+ 份草稿$') { $ui.StatusTitle.Text = '正在处理 · ' + $message }
+                        elseif (-not $state.Control.Stop -and -not [string]::IsNullOrWhiteSpace($message)) { $ui.StatusDetail.Text = $message.Trim() }
                     }
                     if ($state.Async.IsCompleted) {
                         try {
@@ -1213,18 +1564,26 @@ try {
                             $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
                             if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
                             if ($state.Phase -eq 'Binding') {
-                                if ($last[-1].Binding.Hash) {
+                                if ($last[-1].Binding.Count -and $last[-1].Binding[0].Hash) {
                                     $state.Binding = $last[-1].Binding
+                                    $count = $state.Binding.Count
                                     $ui.Progress.IsIndeterminate = $false
                                     $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
                                     $state.Phase = 'Waiting'
                                     $ui.StartButton.IsEnabled = $true
                                     $ui.StartButton.Content = '重新填写'
-                                    $ui.StatusTitle.Text = '计划已就绪 · 等待触发'
+                                    $ui.StatusTitle.Text = '计划已就绪 · {0} 份草稿' -f $count
                                     $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
-                                    $ui.StatusDetail.Text = if ($state.Binding.Thread) { '已定位唯一草稿。到点会切回原聊天，核对一致后发送。' } elseif ($state.Binding.RowKey) { '已绑定原聊天和草稿。请保持 Codex 打开、屏幕解锁。' } else { '已绑定当前输入框。请停留在原聊天，保持屏幕解锁。' }
+                                    $ui.StatusDetail.Text = if ($count -gt 1) { '到点逐份核对，发送间隔 3～5 秒。改动或删除的草稿将跳过。' }
+                                        elseif ($state.Binding[0].Pinned) { '已绑定当前输入框。请保留原聊天和分栏。' }
+                                        elseif ($state.Binding[0].Thread) { '已安排 1 份草稿。到点会切回原聊天，核对一致后发送。' }
+                                        elseif ($state.Binding[0].RowKey) { '已绑定原聊天和草稿。请保持 Codex 打开、屏幕解锁。' }
+                                        else { '已绑定当前输入框。请停留在原聊天，保持屏幕解锁。' }
+                                    if ($last[-1].Excluded) {
+                                        $ui.ErrorText.Text = '另有 {0} 份无法核对聊天或内容，未加入本次计划。' -f $last[-1].Excluded
+                                    }
                                     & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
-                                    & $state.WriteLog ('草稿已绑定；可定位原聊天=' + [bool]($state.Binding.RowKey -or $state.Binding.Thread))
+                                    & $state.WriteLog ('已安排份数=' + $count + '；无法核对份数=' + $last[-1].Excluded)
                                 } else {
                                     $state.Phase = 'Idle'
                                     $state.Target = $null
@@ -1234,7 +1593,7 @@ try {
                                     $ui.StartButton.Content = '开始倒计时'
                                     $ui.StartButton.IsEnabled = $true
                                     $ui.StatusTitle.Text = '尚未开始倒计时'
-                                    $ui.StatusDetail.Text = '确认目标聊天的草稿后，再点击开始。'
+                                    $ui.StatusDetail.Text = '写好草稿后，再点击开始。'
                                     $ui.ErrorText.Text = $last[-1].Message
                                 }
                             } else {
@@ -1299,9 +1658,9 @@ try {
     Write-Host ('   今天  {0:yyyy-MM-dd}  {1}       现在  {0:HH:mm}' -f $now, $week) -ForegroundColor White
     Write-Host ('   年月  {0:yyyy-MM}（自动填好）' -f $now) -ForegroundColor DarkGray
     Write-Host ''
-    Write-Host '   策略  最多 2 轮，每轮之间等 6 秒；确认已调用后不重复补发' -ForegroundColor Cyan
-    Write-Host '   动作  将 Codex 最大化并切到前台，调用目标草稿的发送按钮' -ForegroundColor White
-    Write-Host '   准备  保持电脑唤醒、屏幕解锁；只在目标聊天保留待发送草稿' -ForegroundColor Yellow
+    Write-Host '   策略  每份最多检查 2 轮，轮间等 6 秒；每份只调用一次' -ForegroundColor Cyan
+    Write-Host '   动作  将 Codex 最大化并切到前台，依次发送全部草稿，间隔 3～5 秒' -ForegroundColor White
+    Write-Host '   准备  保持电脑唤醒、屏幕解锁；新增或改稿后请重新开始' -ForegroundColor Yellow
     Write-Host '   保护  错过目标时间超过 60 秒将取消，避免醒来后突然发送' -ForegroundColor DarkGray
     Write-Host '   取消  输入 q 取消；等待时按 Ctrl+C 或关闭此窗口' -ForegroundColor DarkGray
     while ($true) {
@@ -1333,12 +1692,13 @@ try {
         Log ('计划开始：目标=' + $target.ToString('yyyy-MM-dd HH:mm:ss'))
         try { $Host.UI.RawUI.WindowTitle = 'Codex 自动发送 · 等待 ' + $target.ToString('MM-dd HH:mm') } catch { }
         Initialize-Automation
-        $binding = New-DraftBinding
+        $binding = @(New-DraftBinding)
+        Write-Host ('   已安排 {0} 份草稿' -f $binding.Count) -ForegroundColor White
         Wait-Target $target
         if (((Get-Date) - $target).TotalSeconds -gt 60) {
             $result = [pscustomobject]@{ Code = 2; Message = '已错过目标时间超过 60 秒，取消本次发送；请重新设置。' }
         } else {
-            $result = Invoke-Send $binding $target
+            $result = Invoke-DraftBatch $binding $target
         }
         Write-Host ''
         Line
