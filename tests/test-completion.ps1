@@ -28,7 +28,9 @@ function Get-CodexCliPath { throw 'Forbidden CLI lookup in UI-only test.' }
 function Read-CodexRateLimits { throw 'Forbidden account access in UI-only test.' }
 function Log($Message) { }
 function Initialize-Automation { }
-function New-DraftBinding { [pscustomobject]@{ Hash = 'fake-digest'; RowKey = 'mock-row' } }
+if ('CodexSendNative' -as [type]) { throw 'Run in a fresh PowerShell process.' }
+Add-Type 'public static class CodexSendNative { public static bool Locked() { return false; } }'
+function New-DraftBinding { throw 'Drafts must not be read before the deadline' }
 function Get-CodexWindow { throw 'Forbidden window lookup reached by UI-only test.' }
 function Focus-Codex { throw 'Forbidden focus reached by UI-only test.' }
 function Read-UI { throw 'Forbidden UI read reached by UI-only test.' }
@@ -72,18 +74,17 @@ $originalDay = $ui.DayBox.Text
 $originalTime = $ui.TimeBox.Text
 $click = [System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent)
 $ui.StartButton.RaiseEvent($click)
-Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
-$until = (Get-Date).AddSeconds(5)
-while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
-Assert-Equal $state.Phase 'Waiting' 'Start creates a waiting plan'
-Assert-Equal $state.Binding.Hash 'fake-digest' 'New plan holds only its verified binding'
-Assert-Equal $ui.StatusDetail.Text.Contains('已绑定原聊天') $true 'Verified binding is visible'
+Assert-Equal $state.Phase 'Waiting' 'Start goes straight to the countdown'
+Assert-Equal $state.Worker $null 'Starting does not query drafts'
+Assert-Equal $state.Control.DraftCount 0 'No start-time draft count'
+Assert-Equal $ui.StatusDetail.Text.Contains('最新草稿') $true 'Waiting explains live draft selection'
+Assert-Equal $ui.StatusTitle.Text.Contains('份') $false 'Waiting never claims a fixed list'
 Assert-Equal $ui.StartButton.Content '重新填写' 'Waiting exposes re-entry action'
 Assert-Equal $ui.StartButton.IsEnabled $true 'Re-entry action remains enabled'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
 Assert-Equal $state.Phase 'Idle' 'Re-entry revokes the original plan'
 Assert-Equal $state.Target $null 'Revoked plan has no target'
-Assert-Equal $state.Binding $null 'Re-entry discards the binding'
+Assert-Equal $state.Worker $null 'Re-entry needs no draft worker'
 Assert-Equal $ui.DayBox.IsEnabled $true 'Day can be edited again'
 Assert-Equal $ui.TimeBox.IsEnabled $true 'Time can be edited again'
 Assert-Equal $ui.DayBox.Text $originalDay 'Re-entry preserves day'
@@ -93,9 +94,7 @@ $state.Target = (Get-Date).AddMinutes(-1)
 Assert-Equal $state.Worker $null 'Revoked deadline cannot start background sending'
 Assert-Equal $state.Phase 'Idle' 'Revoked deadline stays idle'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
-$until = (Get-Date).AddSeconds(5)
-while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Worker $null 'Rescheduling still reads no drafts'
 Assert-Equal $state.Phase 'Waiting' 'Filled form can schedule again'
 Assert-Equal $state.Target $defaults.Target 'Rescheduled plan uses displayed target'
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
@@ -114,7 +113,7 @@ Assert-OneClose $ui
 Assert-Equal $ui.StatusTitle.Text '本次任务已停止' 'Preparation failure remains stopped'
 Assert-Equal $ui.StatusDetail.Text '准备失败，本次未发送。' 'Preparation failure remains clear'
 Assert-OneClose $ui
-& $state.Finish 2 '未读到已绑定的草稿，请检查原聊天，本次未发送。' $false
+& $state.Finish 2 '到点没有可发送的草稿，本次未发送。' $false
 Assert-Equal $ui.StatusTitle.Text '本次任务已停止' 'Missing draft never looks like success'
 Assert-Equal $ui.StatusDetail.Text.Contains('本次未发送') $true 'Missing draft message remains clear'
 Assert-OneClose $ui
@@ -130,40 +129,39 @@ $rejected = @'
 $timer.Stop()
 & $state.ApplyQuota $script:quotaFixture
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
+Assert-Equal $state.Phase 'Waiting' 'Scheduling without a draft is allowed'
+Assert-Equal $state.Worker $null 'No draft worker until due'
+$state.Target = (Get-Date).AddSeconds(-1)
+& $state.TestTick
 $until = (Get-Date).AddSeconds(5)
-while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
-Assert-Equal $state.Phase 'Idle' 'No draft does not arm a timer'
-Assert-Equal $state.Binding $null 'No stale binding'
-Assert-Equal $state.Target $null 'No stale deadline'
-Assert-Equal $ui.StartButton.IsEnabled $true 'Can retry after missing draft'
-Assert-Equal $ui.ErrorText.Text 'Synthetic missing draft' 'Specific reason shown immediately'
+while ($state.Phase -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
+Assert-Equal $state.Phase 'Done' 'Empty deadline finishes without sending'
+Assert-Equal $state.ExitCode 2 'No-draft outcome'
+Assert-Equal $ui.StatusDetail.Text 'Synthetic missing draft' 'Reason shown only when due'
+Assert-OneClose $ui
 '@
 $testWindow = $definition.Extent.Text.Replace($tick.Extent.Text, ('$state.TestTick = ' + $tick.Arguments[0].Extent.Text))
 . ([scriptblock]::Create($testWindow.Replace($needle, $rejected)))
 [void](Show-SenderWindow)
 
-function New-DraftBinding { [pscustomobject]@{ Hash = 'mock-binding'; RowKey = '' } }
+function New-DraftBinding { [pscustomobject]@{ Key = 'live-editor'; RowKey = '' } }
 function Invoke-Send($Binding, $Target) {
-    if ($Binding.Hash -ne 'mock-binding' -or $Target -isnot [datetime]) { throw 'Worker lost binding or target' }
+    if ($Binding.Key -ne 'live-editor' -or $Target -isnot [datetime]) { throw 'Worker lost binding or target' }
     [pscustomobject]@{ Code = 0; Invoked = $true; Message = 'Synthetic invocation' }
 }
 $dispatch = @'
 $timer.Stop()
 & $state.ApplyQuota $script:quotaFixture
 $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-Assert-Equal $state.Phase 'Binding' 'Start validates before arming'
-$until = (Get-Date).AddSeconds(5)
-while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
-Assert-Equal $state.Phase 'Waiting' 'Form is bound to synthetic editor'
-Assert-Equal $ui.StatusDetail.Text.Contains('停留在原聊天') $true 'Editor-only binding needs original chat'
+Assert-Equal $state.Phase 'Waiting' 'Immediately waiting'
+Assert-Equal $state.Worker $null 'No synthetic editor read at start'
 $state.Target = (Get-Date).AddSeconds(-1)
 & $state.TestTick
 $until = (Get-Date).AddSeconds(5)
 while ($state.Phase -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
 Assert-Equal $state.Phase 'Done' 'Mock worker completed'
-Assert-Equal $state.Binding $null 'Finishing drops plan binding'
-Assert-Equal $ui.StatusDetail.Text '发送操作已执行，本次任务已结束。' 'Worker received original binding'
+Assert-Equal $state.Control.DraftCount 1 'One live draft discovered at the deadline'
+Assert-Equal $ui.StatusDetail.Text '发送操作已执行，本次任务已结束。' 'Worker received a live editor'
 Assert-OneClose $ui
 '@
 . ([scriptblock]::Create($testWindow.Replace($needle, $dispatch)))
@@ -171,10 +169,10 @@ Assert-OneClose $ui
 
 function New-DraftBinding([ref]$Excluded) {
     $Excluded.Value = 1
-    foreach ($key in 'a','b','c') { [pscustomobject]@{ Key = $key; Hash = 'mock'; Title = 'private title' } }
+    foreach ($key in 'a','b','c') { [pscustomobject]@{ Key = $key; Title = 'private title' } }
 }
 function Invoke-Send($Binding, $Target, $Control) {
-    if ($Binding.Hash -ne 'mock' -or -not $Control) { throw 'Missing batch state' }
+    if (-not $Binding.Key -or -not $Control) { throw 'Missing batch state' }
     [pscustomobject]@{ Code = 0; Invoked = $true; AttemptedAt = Get-Date; Message = 'Mock call' }
 }
 $batch = @'
@@ -182,17 +180,14 @@ $timer.Stop()
 & $state.ApplyQuota $script:quotaFixture
 foreach ($attempt in 1,2) {
     $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-    $until = (Get-Date).AddSeconds(5)
-    while ($state.Phase -eq 'Binding' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
-    Assert-Equal $state.Phase 'Waiting' 'One click arms all drafts without a review step'
-    Assert-Equal $state.Binding.Count 3 'All targets passed through the binding worker'
-    Assert-Equal $ui.StatusTitle.Text.Contains('3 份') $true 'Batch count visible'
-    Assert-Equal $ui.StatusDetail.Text.Contains('3～5 秒') $true 'Interval visible'
+    Assert-Equal $state.Phase 'Waiting' 'One click starts without review'
+    Assert-Equal $state.Worker $null 'No draft inspection while waiting'
+    Assert-Equal $state.Control.DraftCount 0 'Nothing counted before deadline'
     Assert-Equal $ui.StatusDetail.Text.Contains('private title') $false 'No chat list'
-    Assert-Equal $ui.ErrorText.Text.Contains('1 份') $true 'Unverified items counted separately'
+    Assert-Equal $ui.ErrorText.Text.Trim() '' 'No early exclusion notice'
     if ($attempt -eq 1) {
         $ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
-        Assert-Equal $state.Binding $null 'Re-enter clears the entire batch'
+        Assert-Equal $state.Target $null 'Re-entry cancels the schedule'
         Assert-Equal $ui.ErrorText.Text.Trim() '' 'Re-enter clears exclusion count'
     }
 }
@@ -204,10 +199,12 @@ Assert-Equal $ui.CancelButton.Content '停止后续' 'Batch cancellation label'
 $until = (Get-Date).AddSeconds(5)
 while ($state.Phase -eq 'Running' -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 25; & $state.TestTick }
 Assert-Equal $state.Phase 'Done' 'Mock batch finished'
-Assert-Equal $state.Binding $null 'Completed batch cleared'
+Assert-Equal $state.Worker $null 'Batch worker released'
 '@
 $batchDone = @'
 
+Assert-Equal $state.Control.DraftCount 3 'All live targets found at dispatch'
+Assert-Equal $ui.ErrorText.Text.Contains('1 份') $true 'Exclusions counted after discovery'
 Assert-Equal $ui.StatusTitle.Text.Contains('3 份') $true 'Executed count in title'
 Assert-Equal $ui.StatusDetail.Text '发送操作已执行，本次任务已结束。' 'Batch success message'
 Assert-OneClose $ui
@@ -222,6 +219,7 @@ function Invoke-Send($Binding, $Target, $Control) {
     [pscustomobject]@{ Code = 2; Abort = $true; Message = 'Mock stop' }
 }
 $stopClick = @'
+while ($state.Control.DraftCount -eq 0 -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 10 }
 $ui.CancelButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
 Assert-Equal $state.Control.Stop $true 'Stop request shared with batch'
 Assert-Equal $ui.CancelButton.IsEnabled $false 'No duplicate stop request'

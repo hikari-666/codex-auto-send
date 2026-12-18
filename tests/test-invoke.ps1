@@ -21,7 +21,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($SourcePath, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'Invoke-Send','Get-DraftHash','Get-BoundDraft','Test-DraftBinding','Invoke-DraftBatch') {
+foreach ($name in 'Invoke-Send','Get-BoundDraft','Test-DraftBinding','Invoke-DraftBatch') {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $definition) { throw "Missing function: $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -63,7 +63,7 @@ function Reset-Scenario([object[]]$Snapshots) {
     $script:sleepMilliseconds = @()
     $script:clock = [datetime]'2026-12-03T04:00:00'
     $script:target = $script:clock
-    $script:binding = [pscustomobject]@{ Handle = [IntPtr]123; ProcessId = 33; Key = 'left'; Hash = Get-DraftHash 'draft'; Title = 'original'; RowKey = 'row-key' }
+    $script:binding = [pscustomobject]@{ Handle = [IntPtr]123; ProcessId = 33; Key = 'left'; Title = 'original'; RowKey = 'row-key' }
     $script:navigations = 0
     $script:otherChat = $false
     $script:rowKey = 'row-key'
@@ -172,10 +172,11 @@ Assert-Equal $result.Code 2 'Changed target result'
 Assert-Equal $script:invocations 0 'Changed target never invokes'
 Assert-Equal $script:sleepSeconds.Count 0 'Changed target stops immediately'
 
-Reset-Scenario @((New-Snapshot), (New-Snapshot 'Ready' 'edited draft'))
+Reset-Scenario @((New-Snapshot), (New-Snapshot 'Ready' 'edited draft'), (New-Snapshot 'Empty' ''))
 $result = Invoke-TestPlan
-Assert-Equal $result.Code 2 'Changed text result'
-Assert-Equal $script:invocations 0 'Changed text never invokes'
+Assert-Equal $result.Code 0 'Edits in the same composer are fine'
+Assert-Equal $script:invocations 1 'Invoke once on the latest draft'
+Assert-Equal $script:storedReads 0 'Visible draft needs no stored content check'
 
 Reset-Scenario @((New-Snapshot))
 [CodexSendNative]::Foreground = [IntPtr]999
@@ -204,18 +205,18 @@ $result = Invoke-TestPlan
 Assert-Equal $result.Code 0 'Cleared draft result'
 Assert-Equal $result.Invoked $true 'Cleared draft carries completed invocation'
 Assert-Equal $script:invocations 1 'Cleared draft sent once'
-Assert-Equal $script:readCalls 3 'Cleared draft verified'
+Assert-Equal $script:readCalls 2 'Read only before invocation'
 Assert-Equal $script:sleepSeconds.Count 0 'Cleared draft does not retry'
 
 Reset-Scenario @((New-Snapshot))
 $result = Invoke-TestPlan
-Assert-Equal $result.Code 3 'Unconfirmed send result'
+Assert-Equal $result.Code 0 'A returned send call needs no post-click text check'
 Assert-Equal $result.Invoked $true 'Returned invocation stays completed without duplicate send'
 Assert-Equal $result.Message '发送操作已执行，本次任务已结束。' 'Completed invocation has neutral result text'
 Assert-Equal $script:invocations 1 'Unconfirmed send cannot resend'
 Assert-Equal $script:windowCalls 1 'Unconfirmed send does not start second round'
 Assert-Equal $script:sleepSeconds.Count 0 'Unconfirmed send has no six-second retry'
-Assert-Equal @($script:sleepMilliseconds | Where-Object { $_ -eq 400 }).Count 15 'Unconfirmed send observes state for six seconds'
+Assert-Equal @($script:sleepMilliseconds | Where-Object { $_ -eq 400 }).Count 0 'No wait for the composer to clear'
 
 Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
 [CodexSendNative]::Minimized = $true
@@ -250,7 +251,7 @@ Assert-Equal $result.Code 0 'Transiently blank input recovers'
 Assert-Equal $script:invocations 1 'Transiently blank input only sends once'
 Assert-Equal $script:navigations 0 'Same chat never navigates'
 
-foreach ($failure in 'changedRow','duplicate','noRow','otherDraft','failedNavigation','changedAfterNavigation','wrongHandle','wrongProcess','expired','wrongDigest','lostForeground') {
+foreach ($failure in 'changedRow','duplicate','noRow','otherDraft','failedNavigation','swappedEditor','wrongHandle','wrongProcess','expired','missingKey','lostForeground') {
     Reset-Scenario @((New-Snapshot 'Empty' '' 'other'), (New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
     $script:otherChat = $true
     switch ($failure) {
@@ -259,17 +260,17 @@ foreach ($failure in 'changedRow','duplicate','noRow','otherDraft','failedNaviga
         'noRow' { $script:binding.RowKey = '' }
         'otherDraft' { $script:snapshots = @((New-Snapshot 'Ready' 'draft' 'other')) }
         'failedNavigation' { $script:navFails = $true }
-        'changedAfterNavigation' { $script:snapshots[1].Text = 'changed' }
+        'swappedEditor' { $script:snapshots[2].Key = 'other-editor' }
         'wrongHandle' { $script:binding.Handle = [intptr]456 }
         'wrongProcess' { $script:binding.ProcessId = 34 }
         'expired' { $script:target = $script:clock.AddSeconds(-61) }
-        'wrongDigest' { $script:otherChat = $false; $script:binding.Hash = 'bad-hash' }
+        'missingKey' { $script:otherChat = $false; $script:binding.Key = '' }
         'lostForeground' { [CodexSendNative]::Foreground = [intPtr]444 }
     }
     $result = Invoke-TestPlan
     Assert-Equal $result.Code 2 "$failure fails closed"
     Assert-Equal $script:invocations 0 "$failure cannot send"
-    $expected = if ($failure -in 'failedNavigation','changedAfterNavigation') { 1 } else { 0 }
+    $expected = if ($failure -in 'failedNavigation','swappedEditor') { 1 } else { 0 }
     Assert-Equal $script:navigations $expected "$failure safe navigation count"
 }
 Reset-Scenario @((New-Snapshot), (New-Snapshot), (New-Snapshot 'Empty' ''))
@@ -295,20 +296,21 @@ foreach ($mode in 'hidden','missing','swapped','edited','multiple','addedDuringC
     $script:binding.Key = ''
     $script:binding.RowKey = ''
     $script:binding | Add-Member NoteProperty Thread '00000000-0000-4000-8000-000000000001'
-    $script:catalog=[pscustomobject]@{Thread=$script:binding.Thread;Title=$script:binding.Title;Hash=$script:binding.Hash}
+    $script:catalog=[pscustomobject]@{Thread=$script:binding.Thread;Title=$script:binding.Title;Hash='old'}
     switch ($mode) {
         'missing' { $script:catalog = $null }
         'swapped' { $script:catalog.Thread = '00000000-0000-4000-8000-000000000002' }
-        'edited' { $script:catalog.Hash = 'changed' }
+        'edited' { $script:catalog.Hash = 'changed'; $script:snapshots[2].Text = 'newest text' }
         'multiple' { $script:conflictOnRead = 1 }
-        'addedDuringCheck' { $script:conflictOnRead = 2 }
+        'addedDuringCheck' { $script:catalog = @($script:catalog, [pscustomobject]@{ Thread='different'; Title='new title' }) }
         'sameTextOtherChat' { $script:snapshots[0] = New-Snapshot 'Ready' 'draft' 'other' }
     }
     $result = Invoke-TestPlan
-    Assert-Equal $result.Code $(if ($mode -eq 'hidden'){0}else{2}) "$mode result"
-    Assert-Equal $script:uriCalls $(if ($mode -in 'hidden','addedDuringCheck'){1}else{0}) "$mode thread navigation count"
+    $eligible = $mode -in 'hidden','edited','addedDuringCheck','sameTextOtherChat'
+    Assert-Equal $result.Code $(if ($eligible){0}else{2}) "$mode result"
+    Assert-Equal $script:uriCalls ([int]$eligible) "$mode thread navigation count"
     Assert-Equal $script:navigations 0 "$mode never tries random sidebar rows"
-    Assert-Equal $script:invocations $(if ($mode -eq 'hidden'){1}else{0}) "$mode sends only on complete match"
+    Assert-Equal $script:invocations ([int]$eligible) "$mode uses the destination editor, not an old digest"
     Assert-Equal (($script:logLines -join '|') -match '00000000|original|draft') $false "$mode logs contain no IDs, titles or draft text"
 }
 
@@ -316,12 +318,11 @@ Reset-Scenario @((New-Snapshot 'Ready' 'other' 'old'), (New-Snapshot 'Ready' 'ot
     (New-Snapshot 'Ready' 'draft' 'new'), (New-Snapshot 'Ready' 'draft' 'new'), (New-Snapshot 'Empty' '' 'new'))
 $script:otherChat = $true
 $script:binding | Add-Member NoteProperty Thread '00000000-0000-4000-8000-000000000001'
-$script:binding | Add-Member NoteProperty Stamp 'record'
-$script:catalog = [pscustomobject]@{ Thread = $script:binding.Thread; Title = $script:binding.Title; Hash = $script:binding.Hash; Stamp = 'record' }
+$script:catalog = [pscustomobject]@{ Thread = $script:binding.Thread; Title = $script:binding.Title }
 $result = Invoke-TestPlan
 Assert-Equal $result.Code 0 'Title settles before the old editor is replaced'
 Assert-Equal $script:invocations 1 'Only the final editor is invoked'
-Assert-Equal $script:readCalls 5 'Stale editor ignored, new one checked twice'
+Assert-Equal $script:readCalls 4 'Stale editor ignored, new one checked twice'
 Assert-Equal $script:uriCalls 1 'One navigation even with a stale first read'
 
 [Console]::WriteLine(('PASS: {0} orchestration checks; all UI, time and sends were faked.' -f $script:checks))

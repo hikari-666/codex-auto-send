@@ -29,9 +29,9 @@ try{
     [void][CodexSendNative]::ShowWindow($handle,6)
     Start-Sleep -Milliseconds 150
     if(-not [CodexSendNative]::IsIconic($handle)){throw 'Original minimized condition not reached.'}
-    $binding=[pscustomobject]@{Handle=$handle;ProcessId=$window.Id;Key='test';Hash='unmatchable';Title='mock';RowKey=''}
+    $binding=[pscustomobject]@{Handle=$handle;ProcessId=$window.Id;Key='test';Title='mock';RowKey=''}
     $result=Invoke-Send $binding (Get-Date)
-    if($result.Code -ne 2 -or $result.Invoked -or $result.Message -notmatch '未读到已绑定的草稿' -or $script:reads -ne 1 -or [CodexSendNative]::IsIconic($handle) -or -not [CodexSendNative]::IsZoomed($handle) -or [CodexSendNative]::GetForegroundWindow() -ne $handle){throw 'Live minimized-window regression failed.'}
+    if($result.Code -ne 2 -or $result.Invoked -or $result.Message -notmatch '当前聊天没有非空草稿' -or $script:reads -ne 1 -or [CodexSendNative]::IsIconic($handle) -or -not [CodexSendNative]::IsZoomed($handle) -or [CodexSendNative]::GetForegroundWindow() -ne $handle){throw 'Live minimized-window regression failed.'}
     Write-Host 'PASS: real Codex minimized, then restored/maximized/foreground before synthetic empty editor inspection; real drafts were not read or sent.'
 }finally{
     if($wasMinimized){[void][CodexSendNative]::ShowWindow($handle,6)}

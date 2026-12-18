@@ -6,7 +6,7 @@ $raw = [IO.File]::ReadAllText($SourcePath)
 $ast = [Management.Automation.Language.Parser]::ParseInput(($raw -split '(?m)^:PSSCRIPT\r?$', 2)[1], [ref]$null, [ref]$errors)
 if ($errors) { throw 'Invalid launcher' }
 foreach ($name in 'Get-DraftHash','Get-DraftLines','ConvertFrom-DraftMap','Get-LocalDraft','New-DraftBinding',
-                 'Get-BoundDraft','Test-DraftBinding','Get-SendState','Invoke-Send','Invoke-DraftBatch') {
+                 'Get-BoundDraft','Test-DraftBinding','Get-SendState','Invoke-Send','Invoke-DraftBatch','Invoke-ScheduledDrafts') {
     $node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}, $true)
     if (-not $node) { throw "Missing bundled function $name" }
     . ([scriptblock]::Create($node.Extent.Text))
@@ -57,7 +57,8 @@ function Reset-Fixture([int]$Count = 3) {
     $script:clock = [datetime]'2026-12-16T12:00:00'
     $script:clockStart = $script:clock
     $script:records = [ordered]@{}
-    foreach ($id in $ids[0..($Count - 1)]) { $script:records["local:$id"] = New-Record ('body_' + $id) }
+    for ($i = 0; $i -lt $Count; $i++) { $script:records["local:$($ids[$i])"] = New-Record ('body_' + $ids[$i]) }
+    $script:sentText = @()
     $script:clicks = @()
     $script:times = @()
     $script:opened = @()
@@ -83,6 +84,7 @@ function Invoke-SyntheticButton($Id) {
     if ($Id -ne $script:active -and $Id -notin $script:panes) { throw 'Stale button' }
     $script:clicks += $Id
     $script:times += $script:clock
+    $script:sentText += $script:records["local:$Id"].prompt.document.content[0].content[0].text
     if ($Id -eq $script:throwFor) { throw 'Ambiguous mock dispatch' }
     if ($Id -ne $script:stayFilled) {
         $script:records.Remove("local:$Id")
@@ -107,6 +109,7 @@ function Read-UI {
     }
 }
 function Invoke-Fixture { Invoke-DraftBatch $script:plan $script:clockStart $script:control 6>$null }
+function Invoke-Due { Invoke-ScheduledDrafts $script:clockStart $script:control 6>$null }
 $ids = @(1..21 | ForEach-Object { '00000000-0000-4000-8000-{0:d12}' -f $_ })
 $root = Join-Path $PSScriptRoot ('.tmp\batch-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
@@ -127,35 +130,63 @@ try {
     Assert-Equal $plan.Count 3 'Three chats plus a mirror and a blank'
     Assert-Equal $excluded 0 'No false exclusions'
     Assert-Equal $plan[0].Thread $ids[1] 'Starts with the currently visible draft'
-    Assert-Equal ($plan[0].Hash -ceq $plan[1].Hash) $true 'Equal text still has two targets'
+    Assert-Equal ($plan[0].PSObject.Properties.Name -contains 'Hash') $false 'Destinations store no old text digest'
     Assert-Equal ($plan[0].Thread -cne $plan[1].Thread) $true 'Equal text still has distinct identifiers'
     Assert-Equal $opened.Count 0 'No navigation during preflight'
     Assert-Equal $clicks.Count 0 'Preflight invokes nothing'
     Assert-Equal ((ConvertTo-Json -InputObject $plan -Depth 8 -Compress) -match 'body_') $false 'No draft body retained'
-    $script:active = $ids[5]
-    $script:records["local:$($ids[5])"] = New-Record 'new draft after arming'
-    Publish-Fixture
-    $result = Invoke-Fixture
-    Assert-Equal $result.Executed 3 'All original drafts invoked'
+    $result = Invoke-Due
+    Assert-Equal $result.Executed 3 'All live drafts invoked'
     Assert-Equal $result.Code 0 'Entire batch complete'
-    Assert-Equal ($clicks -join ',') ($plan.Thread -join ',') 'Only original threads in order'
+    Assert-Equal ($clicks -join ',') ($plan.Thread -join ',') 'Visible then background threads in order'
     Assert-Equal ($times[1] - $times[0]).TotalMilliseconds 3000 'Minimum interval'
     Assert-Equal ($times[2] - $times[1]).TotalMilliseconds 5000 'Maximum interval'
     Assert-Equal (($logLines -join '|') -match '00000000|title_|body_|key_|new draft') $false 'No catalog details in log'
 
+    Reset-Fixture 0
+    $result = Invoke-Due
+    Assert-Equal $result.Code 2 'Nothing to send at deadline'
+    Assert-Equal $result.Message.Contains('到点没有') $true 'Empty deadline explained'
+    Assert-Equal $clicks.Count 0 'No click on empty input'
+
+    Reset-Fixture 0
+    $script:records["local:$($ids[0])"] = New-Record '写'
+    Publish-Fixture
+    $result = Invoke-Due
+    Assert-Equal $result.Invoked $true 'Can write first draft after scheduling'
+    Assert-Equal $sentText[0] '写' 'Single character sent'
+
     Reset-Fixture 5
     [CodexSendNative]::Minimized = $true
-    $script:plan = @(New-DraftBinding)
-    Assert-Equal $plan.Count 5 'Minimized preflight indexes every thread'
     $script:records["local:$($ids[0])"] = New-Record 'changed while waiting'
     $script:records.Remove("local:$($ids[1])")
     $script:records["local:$($ids[2])"].prompt.document.content[0].content[0].marks = @(@{ type='link'; attrs=@{ href='https://example.org/' } })
+    $script:records["local:$($ids[3])"] = New-Record '   '
+    $script:records["local:$($ids[5])"] = New-Record 'new draft after arming'
     Publish-Fixture
-    $result = Invoke-Fixture
-    Assert-Equal $result.Executed 2 'Changed, deleted and modified link skipped independently'
-    Assert-Equal $result.Skipped 3 'Partial result counts'
-    Assert-Equal ($clicks -join ',') ($ids[3..4] -join ',') 'Remaining unchanged drafts still sent'
-    Assert-Equal $result.Invoked $false 'Partial result never displays full success'
+    $result = Invoke-Due
+    Assert-Equal $result.Executed 4 'Edited, linked, unchanged and new drafts sent'
+    Assert-Equal $result.Skipped 0 'Removed and cleared drafts are absent'
+    Assert-Equal ($clicks -join ',') ($ids[0,2,4,5] -join ',') 'Includes new thread, omits deleted and blank'
+    Assert-Equal $sentText[0] 'changed while waiting' 'Latest visible text used'
+    Assert-Equal $sentText[3] 'new draft after arming' 'New background draft included'
+    Assert-Equal ([CodexSendNative]::Minimized) $false 'Restored when due'
+    Assert-Equal (($logLines -join '|') -match '00000000|title_|body_|changed while waiting|new draft') $false 'Countdown content stays private'
+
+    foreach ($case in 'early','late','stop','locked') {
+        Reset-Fixture
+        [CodexSendNative]::Minimized = $true
+        switch ($case) {
+            'early' { $script:clock = $clockStart.AddSeconds(-1) }
+            'late' { $script:clock = $clockStart.AddSeconds(61) }
+            'stop' { $script:control.Stop = $true }
+            'locked' { [CodexSendNative]::IsLocked = $true }
+        }
+        $result = Invoke-Due
+        Assert-Equal $result.Code 2 "$case never begins"
+        Assert-Equal ([CodexSendNative]::Minimized) $true "$case no foreground change"
+        Assert-Equal $clicks.Count 0 "$case no click"
+    }
 
     Reset-Fixture
     $script:panes = $ids[0..2]
@@ -200,7 +231,7 @@ try {
     $script:records["local:$($ids[1])"].prompt.document.content[0].content[0].marks = @(@{type='link';attrs=@{href='https://example.org/changed'}})
     Publish-Fixture
     $result = Invoke-Fixture
-    Assert-Equal $clicks.Count 0 'Equal text and diverging hidden metadata cannot be assigned by position'
+    Assert-Equal ($clicks -join ',') ($ids[0..1] -join ',') 'Link changes do not block identical text in two distinct panes'
 
     Reset-Fixture
     $script:panes = $ids[0..1]
@@ -220,7 +251,7 @@ try {
     Assert-Equal $result.Code 3 'Ambiguous call is not full success'
     Assert-Equal ($clicks -join ',') ($ids[0..2] -join ',') 'Neither uncertain nor uncleared drafts are resent'
     Assert-Equal ($times[1] - $times[0]).TotalSeconds 3 'Spacing even after a thrown call'
-    Assert-Equal (($times[2] - $times[1]).TotalSeconds -ge 6) $true 'Slow checks can extend the interval'
+    Assert-Equal ($times[2] - $times[1]).TotalSeconds 5 'An uncleared composer adds no extra waiting'
 
     Reset-Fixture
     $script:active = $ids[8]
@@ -236,9 +267,15 @@ try {
     $script:plan = @(New-DraftBinding)
     $script:duringWait = { $script:records["local:$($ids[1])"] = New-Record 'edited in interval'; Publish-Fixture }
     $result = Invoke-Fixture
-    Assert-Equal ($clicks -join ',') ($ids[0,2] -join ',') 'Recheck after interval rejects changed second message'
-    Assert-Equal $result.Skipped 1 'One changed during dispatch'
-    Assert-Equal (($times[1] - $times[0]).TotalSeconds -ge 3) $true 'Skip never shortens spacing'
+    Assert-Equal ($clicks -join ',') ($ids[0..2] -join ',') 'Changing a pending draft does not cancel it'
+    Assert-Equal $sentText[1] 'edited in interval' 'Use newest text at invocation'
+    Assert-Equal (($times[1] - $times[0]).TotalSeconds -ge 3) $true 'Editing preserves spacing'
+
+    Reset-Fixture
+    $script:duringWait = { $script:records.Remove("local:$($ids[1])"); Publish-Fixture }
+    $result = Invoke-Due
+    Assert-Equal ($clicks -join ',') ($ids[0,2] -join ',') 'Clearing during the interval skips that chat'
+    Assert-Equal $result.Skipped 1 'One cleared after discovery'
 
     foreach ($scenario in 'cancel','lock','sleep') {
         Reset-Fixture
@@ -275,10 +312,24 @@ try {
     Publish-Fixture
     $excluded = -1
     $script:plan = @(New-DraftBinding ([ref]$excluded))
-    Assert-Equal $excluded 1 'Unsupported draft is visible in exclusion count'
-    Assert-Equal $plan.Count 2 'Unsupported record cannot hide supported drafts'
+    Assert-Equal $excluded 0 'Unrecognized format gets a live editor check'
+    Assert-Equal $plan.Count 3 'Unrecognized record cannot hide other drafts'
     $result = Invoke-Fixture
-    Assert-Equal ($clicks -join ',') ($ids[0,2] -join ',') 'Unsupported content is never clicked'
+    Assert-Equal ($clicks -join ',') ($ids[0,2] -join ',') 'Image without visible text is never clicked'
+    Assert-Equal $result.Skipped 1 'No readable text in the actual composer'
+
+    Reset-Fixture 2
+    $script:records["local:$($ids[1])"].prompt.document.content[0].type = 'new_rich_block'
+    Publish-Fixture
+    $result = Invoke-Due
+    Assert-Equal $result.Executed 2 'A new stored format does not block actual composer text'
+    Assert-Equal $sentText[1] ('body_' + $ids[1]) 'Use the text shown by the editor'
+
+    Reset-Fixture
+    [CodexSendNative]::Map = 'unreadable fixture'
+    $result = Invoke-Due
+    Assert-Equal $control.IndexUnavailable $true 'Report missing index instead of claiming all chats'
+    Assert-Equal ($clicks -join ',') $ids[0] 'A live composer does not require a readable local database'
 } finally {
     foreach ($file in $index, $db) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
     [IO.Directory]::Delete($root)

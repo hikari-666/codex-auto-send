@@ -7,8 +7,8 @@
         Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; UserEdited = $false
         QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
         CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
-        Binding = $null; Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
-        Control = [hashtable]::Synchronized(@{ Stop = $false })
+        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
+        Control = [hashtable]::Synchronized(@{ Stop = $false; DraftCount = 0; Excluded = 0 })
         ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
         WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
     }
@@ -289,12 +289,12 @@
           <Path Style="{StaticResource LineIcon}" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Data="M 1,6 L 10,1 19,6 10,11 Z M 1,10 L 10,15 19,10 M 1,14 L 10,19 19,14"/>
           <TextBlock Grid.Column="1" Text="全部草稿  ·  发送间隔 3～5 秒" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <TextBlock Grid.Row="1" Grid.Column="1" Text="到点逐个切回聊天，核对后发送。每份最多检查 2 轮，轮间等待 6 秒。"
+          <TextBlock Grid.Row="1" Grid.Column="1" Text="倒计时期间可以新增、修改或清空草稿，无需重新开始。"
                      Foreground="{StaticResource Secondary}" FontSize="12" Margin="0,5,0,0"/>
           <Path Grid.Row="2" Style="{StaticResource LineIcon}" Stroke="#EABF80" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="1,9,0,0"
                 Data="M 9,1 A 8,8 0 1 1 8.99,1 M 9,5 L 9,10 M 9,13 L 9,13.15"/>
           <TextBlock Grid.Row="2" Grid.Column="1" Foreground="#EAC894" FontSize="12" Margin="0,9,0,0"
-                     Text="只发送开始时已有的草稿。新增或修改后请重新开始。保持电脑唤醒、屏幕解锁。"/>
+                     Text="请保持 Codex 打开、电脑唤醒、屏幕解锁。不想发送的草稿请提前清空。"/>
         </Grid>
       </Border>
       <TextBlock Grid.Row="4" x:Name="ErrorText" Text=" " MinHeight="17" Margin="2,8,0,8"
@@ -368,11 +368,11 @@
         }
 
         $window.Tag = $state
-        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send', 'Invoke-DraftBatch')) {
+        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send', 'Invoke-DraftBatch', 'Invoke-ScheduledDrafts')) {
             'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
         }
         $workerScript = @'
-param([string]$LogPath, [string]$RunIdentifier, [string]$Phase, $Binding, [datetime]$Target, $Control)
+param([string]$LogPath, [string]$RunIdentifier, [datetime]$Target, $Control)
 $ErrorActionPreference = 'Stop'
 $MAX_ATTEMPTS = 2
 $RETRY_SECONDS = 6
@@ -381,21 +381,10 @@ $runId = $RunIdentifier
 '@ + [Environment]::NewLine + ($definitions -join [Environment]::NewLine) + [Environment]::NewLine + @'
 try {
     Initialize-Automation
-    if ($Phase -eq 'Binding') {
-        $excluded = 0
-        $drafts = @(New-DraftBinding ([ref]$excluded))
-        return [pscustomobject]@{ Code = 0; Message = '已绑定草稿'; Binding = $drafts; Excluded = $excluded }
-    }
-    if ($Phase -ne 'Running') { throw '任务状态无效。' }
-    Invoke-DraftBatch $Binding $Target $Control
+    Invoke-ScheduledDrafts $Target $Control
 } catch {
-    if ($Phase -eq 'Binding') {
-        $reason = if ($_.Exception -is [Management.Automation.RuntimeException]) { $_.Exception.Message } else { '无法核对草稿，请显示目标聊天后重试。' }
-        Log '未能绑定目标草稿，未开始倒计时。'
-        return [pscustomobject]@{ Code = 2; Message = $reason }
-    }
-    Log ('异常终止：' + $_.Exception.Message)
-    [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' + $_.Exception.Message }
+    Log ('执行异常，类型=' + $_.Exception.GetType().Name)
+    [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' }
 }
 '@
         $state.BeginWorker = {
@@ -406,7 +395,7 @@ try {
             $state.Runspace.Open()
             $state.Worker = [PowerShell]::Create()
             $state.Worker.Runspace = $state.Runspace
-            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Phase).AddArgument($state.Binding).AddArgument($state.Target).AddArgument($state.Control)
+            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Target).AddArgument($state.Control)
             $state.Async = $state.Worker.BeginInvoke()
         }.GetNewClosure()
         $timer = [System.Windows.Threading.DispatcherTimer]::new()
@@ -441,10 +430,14 @@ try {
         }
         $state.Finish = {
             param([int]$Code, [string]$Message, [bool]$Invoked = $false)
-            $count = $state.Binding.Count
+            $count = $state.Control.DraftCount
             $state.ExitCode = $Code
             $state.Phase = 'Done'
-            $state.Binding = $null
+            if ($state.Control.IndexUnavailable) {
+                $ui.ErrorText.Text = '后台草稿暂时不可读，本次仅处理可见输入框。'
+            } elseif ($state.Control.Excluded) {
+                $ui.ErrorText.Text = '另有 {0} 份无法定位到聊天，已跳过。' -f $state.Control.Excluded
+            }
             $ui.Progress.IsIndeterminate = $false
             $ui.Progress.Value = 100
             $ui.Countdown.Text = ''
@@ -469,7 +462,6 @@ try {
             if ($state.Phase -eq 'Waiting') {
                 $state.Phase = 'Idle'
                 $state.Target = $null
-                $state.Binding = $null
                 $ui.DayBox.IsEnabled = $true
                 $ui.TimeBox.IsEnabled = $true
                 $ui.StartButton.Content = '开始倒计时'
@@ -495,29 +487,25 @@ try {
                     if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
                 }
                 $state.Target = $schedule.Target
-                $state.Phase = 'Binding'
+                $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
+                $state.Phase = 'Waiting'
                 $ui.DayBox.IsEnabled = $false
                 $ui.TimeBox.IsEnabled = $false
-                $ui.StartButton.IsEnabled = $false
-                $ui.StartButton.Content = '核对草稿中…'
-                $ui.StatusTitle.Text = '正在核对目标聊天'
-                $ui.StatusDetail.Text = '只读检查，不切换窗口，不发送消息。'
-                $ui.Progress.IsIndeterminate = $true
-                & $state.BeginWorker
+                $ui.StartButton.Content = '重新填写'
+                $ui.StatusTitle.Text = '倒计时中'
+                $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+                $ui.StatusDetail.Text = '到点依次发送各聊天的最新草稿，空草稿自动跳过。'
+                & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
             } catch {
-                if ($state.Phase -eq 'Binding') {
-                    & $state.Finish 2 '无法开始草稿检查，请关闭后重新设置。'
-                } else { $ui.ErrorText.Text = $_.Exception.Message }
+                $ui.ErrorText.Text = $_.Exception.Message
             }
         }.GetNewClosure())
         $ui.CancelButton.Add_Click({
             if ($state.Phase -ne 'Running') { $window.Close(); return }
-            if ($state.Binding.Count -gt 1) {
-                $state.Control.Stop = $true
-                $ui.CancelButton.IsEnabled = $false
-                $ui.CancelButton.Content = '正在停止'
-                $ui.StatusDetail.Text = '已请求停止，已执行的发送无法撤回。'
-            }
+            $state.Control.Stop = $true
+            $ui.CancelButton.IsEnabled = $false
+            $ui.CancelButton.Content = '正在停止'
+            $ui.StatusDetail.Text = '已请求停止，已执行的发送无法撤回。'
         }.GetNewClosure())
         $window.Add_Closing({
             param($sender, $eventArgs)
@@ -557,17 +545,16 @@ try {
                             return
                         }
                         $state.Phase = 'Running'
-                        $ui.CancelButton.IsEnabled = $state.Binding.Count -gt 1
-                        if ($ui.CancelButton.IsEnabled) { $ui.CancelButton.Content = '停止后续' }
+                        $ui.CancelButton.Content = '停止后续'
                         $ui.StartButton.IsEnabled = $false
-                        $ui.StartButton.Content = '正在确认…'
-                        $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
+                        $ui.StartButton.Content = '正在处理…'
+                        $ui.StatusTitle.Text = '时间到 · 正在读取草稿'
                         $ui.Countdown.Text = ''
                         $ui.Progress.IsIndeterminate = $true
-                        $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
+                        $ui.StatusDetail.Text = '正在查找各聊天里的非空草稿。'
                         & $state.BeginWorker
                     }
-                } elseif ($state.Phase -in 'Binding', 'Running') {
+                } elseif ($state.Phase -eq 'Running') {
                     $information = $state.Worker.Streams.Information
                     while ($state.InformationCount -lt $information.Count) {
                         $data = $information[$state.InformationCount].MessageData
@@ -581,42 +568,7 @@ try {
                             $result = @($state.Worker.EndInvoke($state.Async))
                             $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
                             if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
-                            if ($state.Phase -eq 'Binding') {
-                                if ($last[-1].Binding.Count -and $last[-1].Binding[0].Hash) {
-                                    $state.Binding = $last[-1].Binding
-                                    $count = $state.Binding.Count
-                                    $ui.Progress.IsIndeterminate = $false
-                                    $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
-                                    $state.Phase = 'Waiting'
-                                    $ui.StartButton.IsEnabled = $true
-                                    $ui.StartButton.Content = '重新填写'
-                                    $ui.StatusTitle.Text = '计划已就绪 · {0} 份草稿' -f $count
-                                    $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
-                                    $ui.StatusDetail.Text = if ($count -gt 1) { '到点逐份核对，发送间隔 3～5 秒。改动或删除的草稿将跳过。' }
-                                        elseif ($state.Binding[0].Pinned) { '已绑定当前输入框。请保留原聊天和分栏。' }
-                                        elseif ($state.Binding[0].Thread) { '已安排 1 份草稿。到点会切回原聊天，核对一致后发送。' }
-                                        elseif ($state.Binding[0].RowKey) { '已绑定原聊天和草稿。请保持 Codex 打开、屏幕解锁。' }
-                                        else { '已绑定当前输入框。请停留在原聊天，保持屏幕解锁。' }
-                                    if ($last[-1].Excluded) {
-                                        $ui.ErrorText.Text = '另有 {0} 份无法核对聊天或内容，未加入本次计划。' -f $last[-1].Excluded
-                                    }
-                                    & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
-                                    & $state.WriteLog ('已安排份数=' + $count + '；无法核对份数=' + $last[-1].Excluded)
-                                } else {
-                                    $state.Phase = 'Idle'
-                                    $state.Target = $null
-                                    $ui.Progress.IsIndeterminate = $false
-                                    $ui.DayBox.IsEnabled = $true
-                                    $ui.TimeBox.IsEnabled = $true
-                                    $ui.StartButton.Content = '开始倒计时'
-                                    $ui.StartButton.IsEnabled = $true
-                                    $ui.StatusTitle.Text = '尚未开始倒计时'
-                                    $ui.StatusDetail.Text = '写好草稿后，再点击开始。'
-                                    $ui.ErrorText.Text = $last[-1].Message
-                                }
-                            } else {
-                                & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
-                            }
+                            & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
                         } finally {
                             $state.Worker.Dispose()
                             $state.Runspace.Dispose()
@@ -640,7 +592,6 @@ try {
         if ($timer) { $timer.Stop() }
         if ($state.Worker) { $state.Worker.Dispose() }
         if ($state.Runspace) { $state.Runspace.Dispose() }
-        $state.Binding = $null
         if ($state.QuotaWorker) {
             try {
                 if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }

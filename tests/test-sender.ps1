@@ -131,6 +131,7 @@ Assert-Equal (Read-ComposerText $composer) '短' 'Single character Value is auth
 if ('CodexSendNative' -as [type]) { throw 'A fresh test process is required.' }
 Add-Type 'public static class CodexSendNative { public static bool Minimized; public static bool IsIconic(System.IntPtr h) { return Minimized; } }'
 function Get-CodexWindow { [pscustomobject]@{ Id = 33; MainWindowHandle = [intptr]123 } }
+function Focus-Codex { [CodexSendNative]::Minimized = $false; $true }
 function Get-LocalDraft { $script:savedDraft }
 function Read-Chat { [pscustomobject]@{ Title = 'synthetic'; RowKey = 'row-key' } }
 function Read-UI {
@@ -143,12 +144,13 @@ function Start-Sleep { }
 $script:reads = 0
 $script:active = @((New-Editor '短'))
 $binding = New-DraftBinding
-Assert-Equal $script:reads 4 'Cold tree settles before arming'
+Assert-Equal $script:reads 3 'Cold tree settles at dispatch without a second full-text comparison'
 Assert-Equal $binding.RowKey 'row-key' 'Remember unique sidebar identity'
-Assert-Equal $binding.Hash (Get-DraftHash '短') 'Bound to exact draft digest'
+Assert-Equal ($binding.PSObject.Properties.Name -contains 'Hash') $false 'Destination does not freeze content'
 Assert-Equal ($binding.PSObject.Properties.Name -contains 'Text') $false 'No draft body retained'
 Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '短' 'remounted')) $true 'Unique row can restore an editor'
-Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '长')) $false 'Edited draft rejected'
+Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor '长')) $true 'Edited draft is eligible'
+Assert-Equal (Test-DraftBinding $binding (Read-Chat) (New-Editor ' ')) $false 'Empty input is skipped'
 $script:active = @((New-Editor 'x'), (New-Editor '' 'right' 0))
 Assert-Equal (New-DraftBinding).RowKey '' 'No automatic navigation with multiple visible editors'
 $script:active = @((New-Editor 'x'), (New-Editor 'y' 'right'))
@@ -165,9 +167,9 @@ Assert-Equal @(New-DraftBinding).Count 2 'Equal visible texts in separate panes 
 $script:active = @((New-Editor 'x'), (New-Editor 'x'))
 Assert-Throws { New-DraftBinding } 'Duplicate composer keys cannot be guessed'
 $script:active = @((New-Editor ''))
-Assert-Throws { New-DraftBinding } 'Cannot arm blank draft'
+Assert-Throws { New-DraftBinding } 'Empty draft at deadline'
 $script:active = @()
-Assert-Throws { New-DraftBinding } 'Cannot arm unreadable chat'
+Assert-Throws { New-DraftBinding } 'Unreadable chat at deadline'
 
 
 function Make-Doc([string]$Text) {
@@ -203,7 +205,7 @@ Assert-Equal $multi.Hash (Get-DraftHash ('a'+[char]13+[char]10+'b'+[char]10+'c'+
 $doc.prompt.document.content[0].type='unknown'
 $unknown = ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$doc})
 Assert-Equal ([bool]$unknown.Issue) $true 'Unknown document is flagged instead of treated as a blank draft'
-Assert-Equal ([bool]$unknown.Hash) $false 'Unknown document cannot be sent'
+Assert-Equal ([bool]$unknown.Hash) $false 'Unknown document has no storage digest for pane matching'
 # Windows exposes the rendered text of structured drafts, including list markers.
 function Test-Paragraph([string]$Text) {
     @{type='paragraph';content=@(@{type='text';text=$Text})}
@@ -230,10 +232,10 @@ $indexed.Title = 'synthetic'
 $script:savedDraft = $indexed
 $script:active = @((New-Editor $richText))
 $plan = New-DraftBinding
-Assert-Equal $plan.Thread $first 'Structured draft can arm the original chat'
-Assert-Equal (Test-DraftBinding $plan (Read-Chat) $script:active[0] $indexed) $true 'Structured draft passes dispatch recheck'
-Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('短','改'))) $indexed) $false 'Changed list text blocks dispatch'
-Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('2.','3.'))) $indexed) $false 'Changed numbering blocks dispatch'
+Assert-Equal $plan.Thread $first 'Structured draft can identify its chat'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) $script:active[0]) $true 'Structured draft passes dispatch recheck'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('短','改')))) $true 'Edited list is eligible'
+Assert-Equal (Test-DraftBinding $plan (Read-Chat) (New-Editor ($richText.Replace('2.','3.')))) $true 'Renumbered list is eligible'
 Assert-Equal @(ConvertFrom-DraftMap ([pscustomobject]@{"local:$first"=$rich;"local:$second"=$rich})).Count 2 'Two formatted drafts with identical text are separate'
 $items[0].content += @($bullets)
 $nested = @{type='ordered_list';attrs=@{startingNumber=9};content=$items}
@@ -248,8 +250,9 @@ $script:savedDraft.Title = 'another chat'
 $script:active = @((New-Editor '' 'unrelated' 0))
 [CodexSendNative]::Minimized = $true
 $priorReads = $script:reads
-Assert-Equal (New-DraftBinding).Thread $first 'Minimized preflight uses the stored thread'
-Assert-Equal $script:reads $priorReads 'Minimized preflight does not restore or require an editor'
+Assert-Equal (New-DraftBinding).Thread $first 'Minimized window still includes the background chat'
+Assert-Equal ($script:reads -gt $priorReads) $true 'Visible drafts inspected on restoration'
+Assert-Equal ([CodexSendNative]::Minimized) $false 'Restore at deadline'
 [CodexSendNative]::Minimized = $false
 $hidden = New-DraftBinding
 Assert-Equal $hidden.Thread $first 'A pre-existing background draft is located without switching'
@@ -261,8 +264,12 @@ Assert-Equal $mixed.Count 2 'Current draft and indexed draft in another chat bot
 Assert-Equal $mixed[0].Key 'left' 'Current draft comes before navigation'
 Assert-Equal $mixed[1].Thread $first 'Indexed background draft follows'
 $script:active = @((New-Editor '短'))
-Assert-Equal @(New-DraftBinding).Count 1 'Do not invent a second target for a renamed, unindexed copy'
+Assert-Equal @(New-DraftBinding).Count 2 'Identical text in distinct chats is not collapsed'
 $script:savedDraft.Title = 'synthetic'
 Assert-Equal (New-DraftBinding).Thread $first 'Matching editor and indexed draft bound to one chat'
+$script:active = @((New-Editor '刚刚修改'))
+$latest = @(New-DraftBinding)
+Assert-Equal $latest.Count 1 'Stale stored text cannot duplicate or hide live changes'
+Assert-Equal $latest[0].Key 'left' 'Live composer wins over an old saved version'
 
 Write-Host ("PASS: {0} checks; no UI actions or message sends." -f $script:checks)

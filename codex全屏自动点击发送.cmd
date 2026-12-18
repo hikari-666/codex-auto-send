@@ -505,9 +505,9 @@ function ConvertFrom-DraftMap($Map) {
             $hash = Get-DraftHash $text
         } catch {
             # An unsupported document must not hide the other chats' drafts.
-            $issue = '草稿包含无法核对的格式，请检查文字和附件。'
+            $issue = '无法从本机记录读取草稿，请检查输入框内容。'
         }
-        # Keep a digest of the saved record too, so changing a link behind unchanged text is detected.
+        # This digest only collapses a provisional mirror in the same read.
         $stamp = Get-DraftHash (ConvertTo-Json -InputObject $entry.Value -Depth 100 -Compress)
         $draft = [pscustomobject]@{ Thread = $id; Title = ''; Hash = $hash; Stamp = $stamp; Issue = $issue }
         if ($id) {
@@ -593,138 +593,103 @@ function Read-Chat([IntPtr]$Handle, [string]$Wanted = '') {
     }
     return [pscustomobject]@{ Title = $title; Row = $row; RowKey = $rowKey }
 }
-function New-DraftBinding([ref]$Excluded) {
+function New-DraftBinding([ref]$Excluded, $Control = $null) {
     $window = Get-CodexWindow
-    if (-not $window) { throw '请先打开 Codex，切到已写好草稿的聊天。' }
+    if (-not $window) { throw '未找到 Codex 窗口，本次未发送。' }
     $handle = $window.MainWindowHandle
-    $saved = @(Get-LocalDraft | Where-Object { $_ })
+    if ([CodexSendNative]::IsIconic($handle) -and -not (Focus-Codex $handle)) {
+        throw '未能恢复并前置 Codex，本次未发送。'
+    }
+    try { $saved = @(Get-LocalDraft | Where-Object { $_ }) }
+    catch {
+        # The live composer is still usable while the local draft index is busy.
+        $saved = @()
+        if ($Control) { $Control.IndexUnavailable = $true }
+        Log '未能读取后台草稿，仅处理可见输入框。'
+    }
     $targets = [Collections.Generic.List[object]]::new()
     $claimed = @()
     $missed = 0
-    $editors = @()
     $chat = $null
-    # A minimized window can omit all accessible editors. Verify the actual UI only after restoration.
-    if (-not [CodexSendNative]::IsIconic($handle)) {
-        # Read only. A cold Chromium accessibility tree can be empty on first access.
-        for ($i = 0; $i -lt 10; $i++) {
-            if ($i) { Start-Sleep -Milliseconds 150 }
-            try { $editors = @(Read-UI $handle); $state = Get-SendState $editors }
-            catch { $editors = @(); $state = $null }
-            if ($state.State -in 'Ready', 'Retry', 'Ambiguous' -or ($saved.Count -and $i -ge 2)) { break }
-        }
-        if ($editors.Count -eq 1) {
-            try { $chat = Read-Chat $handle }
-            catch {
-                if (-not $saved.Count) { throw '无法确认当前聊天，请显示目标聊天后重试。' }
-                $editors = @()
-            }
-        }
+    # A cold Chromium accessibility tree can be empty on first access.
+    for ($i = 0; $i -lt 10; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 150 }
+        try { $editors = @(Read-UI $handle); $state = Get-SendState $editors }
+        catch { $editors = @(); $state = $null }
+        if ($state.State -in 'Ready', 'Retry', 'Ambiguous' -or ($saved.Count -and $i -ge 2)) { break }
+    }
+    if ($editors.Count -eq 1) {
+        try { $chat = Read-Chat $handle } catch { $chat = $null }
     }
 
-    # Bind stable visible editors first, before any navigation could remount them.
+    # Process visible composers first. A newly edited composer can be ahead of the local index.
     $visible = @($editors | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Text) })
-    if ($visible.Count) {
-        try { $again = @(Read-UI $handle) }
-        catch { $again = @() }
-    }
+    $pinned = $editors.Count -gt 1 -or -not $chat.Title
     foreach ($editor in $visible) {
-        $hash = Get-DraftHash $editor.Text
-        $pinned = $editors.Count -gt 1
-        $named = @($saved | Where-Object { $chat.Title -and $_.Title -ceq $chat.Title })
-        $candidates = @($saved | Where-Object { $_.Hash -ceq $hash -and ($pinned -or -not $_.Title -or -not $chat.Title) })
-        if ($named.Count) { $candidates = $named }
-        $match = $candidates[0]
-        $peerThreads = @()
-        if ($candidates.Count -gt 1) {
-            # Identical records have no meaningful pane order. Keep the original keys and verify the group.
-            if (-not $pinned -or -not $match.Stamp -or
-                @($candidates | Where-Object { -not $_.Thread -or $_.Stamp -cne $match.Stamp }).Count -or
-                @($visible | Where-Object { (Get-DraftHash $_.Text) -ceq $hash }).Count -ne $candidates.Count) { continue }
-            $peerThreads = @($candidates.Thread)
-            if ($claimed -notcontains $match) { $claimed += $candidates }
-        } elseif ($match) {
-            if ($claimed -contains $match) { continue }
-            $claimed += $match
-            if ($match.Hash -cne $hash) { $missed++; continue }
-        } elseif ($saved.Count -and ($pinned -or -not $chat.Title -or @($saved | Where-Object { -not $_.Title -or $_.Hash -ceq $hash }).Count)) {
-            # Do not infer that an unindexed copy, or a changed title, is a second draft.
-            continue
-        }
-        $check = Get-SendState $again $editor.Key
-        if (-not $editor.Key -or $editor.EditorCount -ne 1 -or $check.Editor.Key -cne $editor.Key -or $check.Editor.Text -cne $editor.Text) {
+        if (-not $editor.Key -or $editor.EditorCount -ne 1 -or
+            @($editors | Where-Object { $_.Key -ceq $editor.Key }).Count -ne 1) {
             $missed++
             continue
         }
+        $match = $null
+        if ($pinned) {
+            # Untitled panes have only editor keys. Count simultaneous copies once across UI and storage.
+            $hash = Get-DraftHash $editor.Text
+            $copies = @($saved | Where-Object { $_.Hash -ceq $hash })
+            if ($copies.Count -gt @($visible | Where-Object { (Get-DraftHash $_.Text) -ceq $hash }).Count) {
+                # More indexed chats than panes. Use distinct thread IDs instead of guessing pane order.
+                continue
+            }
+            $claimed += $copies
+        } else {
+            $named = @($saved | Where-Object { $_.Title -ceq $chat.Title })
+            if ($named.Count -eq 1) { $match = $named[0]; $claimed += $match }
+            $claimed += @($saved | Where-Object { -not $_.Title -and $_.Hash -ceq (Get-DraftHash $editor.Text) })
+        }
         $targets.Add([pscustomobject]@{
             Handle = $handle; ProcessId = $window.Id; Key = $editor.Key; Pinned = $pinned
-            Hash = $hash; Stamp = $match.Stamp; PeerThreads = $peerThreads
-            Thread = if (-not $peerThreads.Count -and $match.Title -and ($pinned -or $match.Title -ceq $chat.Title)) { $match.Thread } else { '' }
-            Title = if ($peerThreads.Count) { '' } elseif ($pinned) { $match.Title } else { $chat.Title }
-            RowKey = if ($pinned) { '' } else { $chat.RowKey }
+            Thread = [string]$match.Thread; Title = [string]$chat.Title; RowKey = [string]$chat.RowKey
         })
     }
     foreach ($draft in $saved) {
         if ($claimed -contains $draft) { continue }
-        if (-not $draft.Hash -or -not $draft.Thread -or -not $draft.Title -or $draft.Title -ceq $chat.Title -or
+        # An unfamiliar stored format can still expose usable text in the actual composer.
+        if (-not $draft.Thread -or -not $draft.Title -or $draft.Title -ceq $chat.Title -or
             @($saved | Where-Object { $_.Title -ceq $draft.Title }).Count -ne 1) {
             $missed++
             continue
         }
         $targets.Add([pscustomobject]@{
             Handle = $handle; ProcessId = $window.Id; Key = ''; Pinned = $false
-            Hash = $draft.Hash; Stamp = $draft.Stamp; Thread = $draft.Thread; Title = $draft.Title; RowKey = ''
+            Thread = $draft.Thread; Title = $draft.Title; RowKey = ''
         })
     }
     if ($null -ne $Excluded) { $Excluded.Value = $missed }
     if (-not $targets.Count) {
+        if ($Control.IndexUnavailable) { throw '后台草稿暂时不可读，当前也没有可发送的草稿。' }
         if ($saved.Count -eq 1 -and $saved[0].Issue) { throw $saved[0].Issue }
-        if ($missed) { throw '草稿与聊天暂时无法对应。请打开写有草稿的聊天，等保存后重试。' }
-        if (-not $editors.Count) { throw '无法读取输入区。请显示 Codex 聊天后再开始。' }
-        throw '没有读到非空草稿。请先在 Codex 写好草稿，再点击开始。'
+        if ($missed) { throw '无法定位草稿所在的聊天，本次未发送。' }
+        if (-not $editors.Count) { throw '无法读取 Codex 输入区，本次未发送。' }
+        throw '到点没有可发送的草稿，本次未发送。'
     }
     $targets
 }
 function Get-BoundDraft($Binding) {
-    # Never add new drafts at dispatch. Select only the original target from the current map.
-    $saved = @(Get-LocalDraft | Where-Object { $_ })
-    if ($Binding.Pinned -and $Binding.PeerThreads.Count) {
-        $found = @($saved | Where-Object { $_.Thread -cin $Binding.PeerThreads -and $_.Hash -ceq $Binding.Hash })
-        if (-not $found.Count -or @($found | Where-Object { $_.Stamp -cne $Binding.Stamp }).Count) {
-            throw '分栏中的同文草稿已变化，无法核对。'
-        }
-        # No single thread is inferred here. Test-DraftBinding also requires the exact editor key.
-        return [pscustomobject]@{ Hash = $found[0].Hash; Stamp = $found[0].Stamp }
-    } elseif ($Binding.Thread) {
-        $found = @($saved | Where-Object { $_.Thread -ceq $Binding.Thread })
-        if ($found.Count -ne 1 -or $found[0].Title -cne $Binding.Title -or
-            @($saved | Where-Object { $_.Title -ceq $Binding.Title }).Count -ne 1) { throw '原草稿已移除或聊天已变化。' }
-    } elseif ($Binding.Stamp) {
-        $found = @($saved | Where-Object { $_.Stamp -ceq $Binding.Stamp })
-        if ($found.Count -ne 1) { throw '原草稿已移除或更改。' }
-    } else {
-        $found = @($saved | Where-Object { $Binding.Title -and $_.Title -ceq $Binding.Title })
-        if ($found.Count -gt 1) { throw '无法核对同名聊天。' }
+    if (-not $Binding.Thread) { return }
+    # A background thread must still exist under one unambiguous title before navigation.
+    $found = @(Get-LocalDraft | Where-Object { $_.Title -ceq $Binding.Title })
+    if ($found.Count -ne 1 -or $found[0].Thread -cne $Binding.Thread) {
+        throw '草稿已清空或聊天无法定位，已跳过。'
     }
-    if ($found.Count -and ($found[0].Hash -cne $Binding.Hash -or ($Binding.Stamp -and $found[0].Stamp -cne $Binding.Stamp))) {
-        throw '原草稿已修改。'
-    }
-    $found
+    $found[0]
 }
-function Test-DraftBinding($Binding, $Chat, $Editor, $Stored) {
-    if ($Binding.Stamp -and $Stored.Stamp -cne $Binding.Stamp) { return $false }
-    if ($Binding.Thread -and ($Stored.Thread -cne $Binding.Thread -or $Binding.Title -cne $Stored.Title)) { return $false }
-    if ($Stored -and $Stored.Hash -cne $Binding.Hash) { return $false }
-    if ($Binding.Pinned) {
-        if (-not $Binding.Key -or $Binding.Key -cne $Editor.Key) { return $false }
-    } else {
-        if (-not [string]::Equals($Chat.Title, $Binding.Title, [StringComparison]::Ordinal)) { return $false }
-        if (-not $Binding.Thread) {
-            if (-not $Binding.Key) { return $false }
-            if ($Binding.RowKey -and $Chat.RowKey -and $Binding.RowKey -cne $Chat.RowKey) { return $false }
-            if ($Binding.Key -cne $Editor.Key -and (-not $Binding.RowKey -or $Binding.RowKey -cne $Chat.RowKey)) { return $false }
-        }
-    }
-    return ((Get-DraftHash $Editor.Text) -ceq $Binding.Hash)
+function Test-DraftBinding($Binding, $Chat, $Editor) {
+    if ([string]::IsNullOrWhiteSpace($Editor.Text)) { return $false }
+    if ($Binding.Pinned) { return ($Binding.Key -and $Binding.Key -ceq $Editor.Key) }
+    if (-not [string]::Equals($Chat.Title, $Binding.Title, [StringComparison]::Ordinal)) { return $false }
+    if ($Binding.RowKey -and $Chat.RowKey -and $Binding.RowKey -cne $Chat.RowKey) { return $false }
+    return ($Binding.Thread -or ($Binding.Key -and ($Binding.Key -ceq $Editor.Key -or
+        ($Binding.RowKey -and $Binding.RowKey -ceq $Chat.RowKey))))
 }
 function Read-UI([IntPtr]$Handle) {
     $ae = [System.Windows.Automation.AutomationElement]
@@ -777,11 +742,12 @@ function Read-UI([IntPtr]$Handle) {
     }
 }
 function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
-    if (-not $Binding.Hash -or (-not $Binding.Key -and -not $Binding.Thread)) {
-        return [pscustomobject]@{ Code = 2; Message = '未绑定目标草稿，请重新设置。' }
+    if (-not $Binding.Key -and -not $Binding.Thread) {
+        return [pscustomobject]@{ Code = 2; Message = '无法定位聊天或输入框，已跳过。' }
     }
     $navigated = $false
     $editorKey = if ($Binding.Pinned) { $Binding.Key } else { '' }
+    $previousKeys = @()
     $reason = '未能确认发送条件'
     for ($round = 1; $round -le $MAX_ATTEMPTS; $round++) {
         if ($round -gt 1) {
@@ -809,22 +775,21 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
             if ($round -eq $MAX_ATTEMPTS) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '未能恢复并前置 Codex，已停止。' } }
             continue
         }
-        try { $stored = Get-BoundDraft $Binding }
-        catch { return [pscustomobject]@{ Code = 2; Message = $_.Exception.Message } }
         try {
             $editors = @(Read-UI $handle)
             $state = Get-SendState $editors $editorKey
             # Several panes have no single current title. Navigate by verified ID, then require the target title.
-            $fromSplit = $editors.Count -gt 1 -and $Binding.Thread -and $Binding.Stamp
+            $fromSplit = $editors.Count -gt 1 -and $Binding.Thread
             $chat = if (-not $Binding.Pinned -and -not $fromSplit) { Read-Chat $handle $Binding.Title }
             $location = if ($Binding.Pinned) { '原分栏匹配=' + [bool]($state.Editor.Key -ceq $editorKey) }
                         elseif ($fromSplit) { '从分栏切换到目标聊天' }
                         else { '聊天标题匹配=' + [bool]($chat.Title -ceq $Binding.Title) }
-            Log ('第 ' + $round + ' 轮：输入区=' + $state.State + '；' + $location + '；本机草稿=' + [bool]$stored)
+            Log ('第 ' + $round + ' 轮：输入区=' + $state.State + '；' + $location)
             # Another scheduled chat can still contain its own draft. Only a saved ID permits leaving it.
             if (-not $Binding.Pinned -and $Binding.Title -and $chat.Title -cne $Binding.Title -and
-                ($state.State -eq 'Empty' -or ($Binding.Thread -and $Binding.Stamp))) {
-                $sameThread = $Binding.Thread -and $Binding.Thread -ceq $stored.Thread -and $Binding.Title -ceq $stored.Title
+                ($state.State -eq 'Empty' -or $Binding.Thread)) {
+                try { $sameThread = [bool](Get-BoundDraft $Binding) }
+                catch { return [pscustomobject]@{ Code = 2; Message = '草稿已清空或聊天无法定位，已跳过。' } }
                 $sameRow = $Binding.Key -and $Binding.RowKey -and $chat.RowKey -ceq $Binding.RowKey -and $chat.Row.Current.IsEnabled
                 if ($navigated -or (-not $sameThread -and -not $sameRow)) {
                     return [pscustomobject]@{ Code = 2; Message = '聊天已切换，无法唯一找回原聊天，本次未发送。' }
@@ -833,7 +798,8 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
                     return [pscustomobject]@{ Code = 2; Abort = $true; Message = '操作已停止或前台状态变化。' }
                 }
                 $navigated = $true
-                Log ('第 ' + $round + ' 轮：切回已绑定的聊天')
+                $previousKeys = @($editors | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Text) } | ForEach-Object { $_.Key })
+                Log ('第 ' + $round + ' 轮：切换到目标聊天')
                 if ($sameThread) { Open-BoundThread $Binding.Thread }
                 else { $chat.Row.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
                 # The new title can appear before the editor changes. Discard the previous chat's snapshot.
@@ -845,7 +811,7 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
                     $chat = Read-Chat $handle $Binding.Title
                     if ($chat.Title -ceq $Binding.Title -and ($sameThread -or $chat.RowKey -ceq $Binding.RowKey)) {
                         $state = Get-SendState @(Read-UI $handle)
-                        if ($state.Editor -and (Get-DraftHash $state.Editor.Text) -ceq $Binding.Hash) { break }
+                        if ($state.Editor -and $state.Editor.Key -cnotin $previousKeys) { break }
                     }
                 } while ((Get-Date) -lt $until)
             }
@@ -854,19 +820,19 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
             Log ('第 ' + $round + ' 轮：界面读取失败，类型=' + $_.Exception.GetType().Name)
         }
         if ($state.State -eq 'Ambiguous') { return [pscustomobject]@{ Code = 2; Message = '无法确认目标输入框，已跳过这份草稿。' } }
-        if ($state.Editor -and -not (Test-DraftBinding $Binding $chat $state.Editor $stored)) {
-            return [pscustomobject]@{ Code = 2; Message = '聊天或草稿与开始时不符，本次未发送。' }
+        if ($state.Editor -and ($state.Editor.Key -cin $previousKeys -or -not (Test-DraftBinding $Binding $chat $state.Editor))) {
+            return [pscustomobject]@{ Code = 2; Message = '聊天或输入框已切换，已跳过。' }
         }
         if ($state.State -ne 'Ready') {
             $reason = switch ($state.State) {
-                'Empty' { '未读到已绑定的草稿，请检查原聊天' }
+                'Empty' { '当前聊天没有非空草稿' }
                 'Retry' { '原聊天正在运行或发送按钮不可用' }
                 default { '未能读取聊天或输入区' }
             }
             Log ('第 ' + $round + ' 轮：' + $state.State + '，' + $reason + '，未调用发送')
             continue
         }
-        $original = $state.Editor
+        $originalKey = $state.Editor.Key
         # Navigation and the initial checks can overlap the interval. Recheck everything after waiting.
         $remaining = ($Target - (Get-Date)).TotalMilliseconds
         if ($remaining -gt 5000) { return [pscustomobject]@{ Code = 2; Abort = $true; Message = '系统时间变化，已停止发送。' } }
@@ -881,10 +847,8 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
             Log ('第 ' + $round + ' 轮：复核=' + $fresh.State + '，未调用发送')
             continue
         }
-        try { $stored = Get-BoundDraft $Binding }
-        catch { return [pscustomobject]@{ Code = 2; Message = $_.Exception.Message } }
-        if ($fresh.Editor.Key -ne $original.Key -or $fresh.Editor.Text -cne $original.Text -or -not (Test-DraftBinding $Binding $chat $fresh.Editor $stored)) {
-            return [pscustomobject]@{ Code = 2; Message = '目标草稿在检查期间发生变化，已停止；请重新设置。' }
+        if ($fresh.Editor.Key -cne $originalKey -or -not (Test-DraftBinding $Binding $chat $fresh.Editor)) {
+            return [pscustomobject]@{ Code = 2; Message = '聊天或输入框已切换，已跳过。' }
         }
         $pattern = $null
         if (-not $fresh.Editor.Button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -901,19 +865,9 @@ function Invoke-Send($Binding, [datetime]$Target, $Control = $null) {
         }
         try { $pattern.Invoke() }
         catch { return [pscustomobject]@{ Code = 3; Invoked = $false; AttemptedAt = $attemptedAt; Message = '发送调用遇到问题，请查看目标聊天。' } }
-        Log ('第 ' + $round + ' 轮：已调用发送按钮，字符数=' + $original.Text.Length)
+        Log ('第 ' + $round + ' 轮：已调用发送按钮，字符数=' + $fresh.Editor.Text.Length)
         Write-Host '   已执行这份草稿的发送操作。' -ForegroundColor White
-        $deadline = (Get-Date).AddSeconds(6)
-        do {
-            Start-Sleep -Milliseconds 400
-            try {
-                $after = @(Read-UI $handle | Where-Object { $_.Key -eq $original.Key })
-                if ($after.Count -eq 1 -and $null -ne $after[0].Text -and [string]::IsNullOrWhiteSpace($after[0].Text)) {
-                    return [pscustomobject]@{ Code = 0; Invoked = $true; AttemptedAt = $attemptedAt; Message = '已触发发送，界面中的目标草稿已清空。' }
-                }
-            } catch { }
-        } while (-not $Control.Stop -and (Get-Date) -lt $deadline)
-        return [pscustomobject]@{ Code = 3; Invoked = $true; AttemptedAt = $attemptedAt; Message = '发送操作已执行，本次任务已结束。' }
+        return [pscustomobject]@{ Code = 0; Invoked = $true; AttemptedAt = $attemptedAt; Message = '发送操作已执行，本次任务已结束。' }
     }
     return [pscustomobject]@{ Code = 2; Message = ($reason + '，本次未发送。') }
 }
@@ -957,6 +911,22 @@ function Invoke-DraftBatch([object[]]$Bindings, [datetime]$Target, $Control = $n
         Uncertain = $uncertain; Message = $message
     }
 }
+function Invoke-ScheduledDrafts([datetime]$Target, $Control = @{ Stop = $false }) {
+    $late = ((Get-Date) - $Target).TotalSeconds
+    if ($Control.Stop -or $late -lt 0) { return [pscustomobject]@{ Code = 2; Message = '计划已取消或尚未到点，本次未发送。' } }
+    if ($late -gt 60) { return [pscustomobject]@{ Code = 2; Message = '已错过目标时间超过 60 秒，取消本次发送。' } }
+    if ([CodexSendNative]::Locked()) { return [pscustomobject]@{ Code = 2; Message = '桌面已锁定，本次未发送。' } }
+    $excluded = 0
+    try { $drafts = @(New-DraftBinding ([ref]$excluded) $Control) }
+    catch {
+        $reason = if ($_.Exception -is [Management.Automation.RuntimeException]) { $_.Exception.Message } else { '无法读取 Codex 草稿，本次未发送。' }
+        return [pscustomobject]@{ Code = 2; Message = $reason }
+    }
+    $Control.DraftCount = $drafts.Count
+    $Control.Excluded = $excluded
+    Log ('到点找到草稿份数=' + $drafts.Count + '；无法定位份数=' + $excluded)
+    Invoke-DraftBatch $drafts $Target $Control
+}
 function Wait-Target([datetime]$Target) {
     $total = [math]::Max(1, ($Target - (Get-Date)).TotalSeconds)
     $lastSeconds = -1
@@ -989,8 +959,8 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; UserEdited = $false
         QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
         CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
-        Binding = $null; Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
-        Control = [hashtable]::Synchronized(@{ Stop = $false })
+        Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
+        Control = [hashtable]::Synchronized(@{ Stop = $false; DraftCount = 0; Excluded = 0 })
         ResolveTarget = (Get-Item Function:\Resolve-Target).ScriptBlock
         WriteLog = (Get-Item Function:\Log).ScriptBlock.GetNewClosure()
     }
@@ -1271,12 +1241,12 @@ function Show-SenderWindow([string]$PreviewPath = '') {
           <Path Style="{StaticResource LineIcon}" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Data="M 1,6 L 10,1 19,6 10,11 Z M 1,10 L 10,15 19,10 M 1,14 L 10,19 19,14"/>
           <TextBlock Grid.Column="1" Text="全部草稿  ·  发送间隔 3～5 秒" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <TextBlock Grid.Row="1" Grid.Column="1" Text="到点逐个切回聊天，核对后发送。每份最多检查 2 轮，轮间等待 6 秒。"
+          <TextBlock Grid.Row="1" Grid.Column="1" Text="倒计时期间可以新增、修改或清空草稿，无需重新开始。"
                      Foreground="{StaticResource Secondary}" FontSize="12" Margin="0,5,0,0"/>
           <Path Grid.Row="2" Style="{StaticResource LineIcon}" Stroke="#EABF80" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="1,9,0,0"
                 Data="M 9,1 A 8,8 0 1 1 8.99,1 M 9,5 L 9,10 M 9,13 L 9,13.15"/>
           <TextBlock Grid.Row="2" Grid.Column="1" Foreground="#EAC894" FontSize="12" Margin="0,9,0,0"
-                     Text="只发送开始时已有的草稿。新增或修改后请重新开始。保持电脑唤醒、屏幕解锁。"/>
+                     Text="请保持 Codex 打开、电脑唤醒、屏幕解锁。不想发送的草稿请提前清空。"/>
         </Grid>
       </Border>
       <TextBlock Grid.Row="4" x:Name="ErrorText" Text=" " MinHeight="17" Margin="2,8,0,8"
@@ -1350,11 +1320,11 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         }
 
         $window.Tag = $state
-        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send', 'Invoke-DraftBatch')) {
+        $definitions = foreach ($name in @('Log', 'Get-SendState', 'Initialize-Automation', 'Get-CodexWindow', 'Focus-Codex', 'Read-ComposerText', 'Read-Chat', 'Get-DraftHash', 'Resolve-CodexHome', 'Get-DraftLines', 'ConvertFrom-DraftMap', 'Get-LocalDraft', 'Open-BoundThread', 'New-DraftBinding', 'Get-BoundDraft', 'Test-DraftBinding', 'Read-UI', 'Invoke-Send', 'Invoke-DraftBatch', 'Invoke-ScheduledDrafts')) {
             'function ' + $name + ' {' + [Environment]::NewLine + (Get-Item -LiteralPath ('Function:\' + $name)).Definition + [Environment]::NewLine + '}'
         }
         $workerScript = @'
-param([string]$LogPath, [string]$RunIdentifier, [string]$Phase, $Binding, [datetime]$Target, $Control)
+param([string]$LogPath, [string]$RunIdentifier, [datetime]$Target, $Control)
 $ErrorActionPreference = 'Stop'
 $MAX_ATTEMPTS = 2
 $RETRY_SECONDS = 6
@@ -1363,21 +1333,10 @@ $runId = $RunIdentifier
 '@ + [Environment]::NewLine + ($definitions -join [Environment]::NewLine) + [Environment]::NewLine + @'
 try {
     Initialize-Automation
-    if ($Phase -eq 'Binding') {
-        $excluded = 0
-        $drafts = @(New-DraftBinding ([ref]$excluded))
-        return [pscustomobject]@{ Code = 0; Message = '已绑定草稿'; Binding = $drafts; Excluded = $excluded }
-    }
-    if ($Phase -ne 'Running') { throw '任务状态无效。' }
-    Invoke-DraftBatch $Binding $Target $Control
+    Invoke-ScheduledDrafts $Target $Control
 } catch {
-    if ($Phase -eq 'Binding') {
-        $reason = if ($_.Exception -is [Management.Automation.RuntimeException]) { $_.Exception.Message } else { '无法核对草稿，请显示目标聊天后重试。' }
-        Log '未能绑定目标草稿，未开始倒计时。'
-        return [pscustomobject]@{ Code = 2; Message = $reason }
-    }
-    Log ('异常终止：' + $_.Exception.Message)
-    [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' + $_.Exception.Message }
+    Log ('执行异常，类型=' + $_.Exception.GetType().Name)
+    [pscustomobject]@{ Code = 1; Message = '执行遇到问题，已停止。' }
 }
 '@
         $state.BeginWorker = {
@@ -1388,7 +1347,7 @@ try {
             $state.Runspace.Open()
             $state.Worker = [PowerShell]::Create()
             $state.Worker.Runspace = $state.Runspace
-            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Phase).AddArgument($state.Binding).AddArgument($state.Target).AddArgument($state.Control)
+            [void]$state.Worker.AddScript($workerScript).AddArgument($logPath).AddArgument($runIdentifier).AddArgument($state.Target).AddArgument($state.Control)
             $state.Async = $state.Worker.BeginInvoke()
         }.GetNewClosure()
         $timer = [System.Windows.Threading.DispatcherTimer]::new()
@@ -1423,10 +1382,14 @@ try {
         }
         $state.Finish = {
             param([int]$Code, [string]$Message, [bool]$Invoked = $false)
-            $count = $state.Binding.Count
+            $count = $state.Control.DraftCount
             $state.ExitCode = $Code
             $state.Phase = 'Done'
-            $state.Binding = $null
+            if ($state.Control.IndexUnavailable) {
+                $ui.ErrorText.Text = '后台草稿暂时不可读，本次仅处理可见输入框。'
+            } elseif ($state.Control.Excluded) {
+                $ui.ErrorText.Text = '另有 {0} 份无法定位到聊天，已跳过。' -f $state.Control.Excluded
+            }
             $ui.Progress.IsIndeterminate = $false
             $ui.Progress.Value = 100
             $ui.Countdown.Text = ''
@@ -1451,7 +1414,6 @@ try {
             if ($state.Phase -eq 'Waiting') {
                 $state.Phase = 'Idle'
                 $state.Target = $null
-                $state.Binding = $null
                 $ui.DayBox.IsEnabled = $true
                 $ui.TimeBox.IsEnabled = $true
                 $ui.StartButton.Content = '开始倒计时'
@@ -1477,29 +1439,25 @@ try {
                     if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
                 }
                 $state.Target = $schedule.Target
-                $state.Phase = 'Binding'
+                $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
+                $state.Phase = 'Waiting'
                 $ui.DayBox.IsEnabled = $false
                 $ui.TimeBox.IsEnabled = $false
-                $ui.StartButton.IsEnabled = $false
-                $ui.StartButton.Content = '核对草稿中…'
-                $ui.StatusTitle.Text = '正在核对目标聊天'
-                $ui.StatusDetail.Text = '只读检查，不切换窗口，不发送消息。'
-                $ui.Progress.IsIndeterminate = $true
-                & $state.BeginWorker
+                $ui.StartButton.Content = '重新填写'
+                $ui.StatusTitle.Text = '倒计时中'
+                $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+                $ui.StatusDetail.Text = '到点依次发送各聊天的最新草稿，空草稿自动跳过。'
+                & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
             } catch {
-                if ($state.Phase -eq 'Binding') {
-                    & $state.Finish 2 '无法开始草稿检查，请关闭后重新设置。'
-                } else { $ui.ErrorText.Text = $_.Exception.Message }
+                $ui.ErrorText.Text = $_.Exception.Message
             }
         }.GetNewClosure())
         $ui.CancelButton.Add_Click({
             if ($state.Phase -ne 'Running') { $window.Close(); return }
-            if ($state.Binding.Count -gt 1) {
-                $state.Control.Stop = $true
-                $ui.CancelButton.IsEnabled = $false
-                $ui.CancelButton.Content = '正在停止'
-                $ui.StatusDetail.Text = '已请求停止，已执行的发送无法撤回。'
-            }
+            $state.Control.Stop = $true
+            $ui.CancelButton.IsEnabled = $false
+            $ui.CancelButton.Content = '正在停止'
+            $ui.StatusDetail.Text = '已请求停止，已执行的发送无法撤回。'
         }.GetNewClosure())
         $window.Add_Closing({
             param($sender, $eventArgs)
@@ -1539,17 +1497,16 @@ try {
                             return
                         }
                         $state.Phase = 'Running'
-                        $ui.CancelButton.IsEnabled = $state.Binding.Count -gt 1
-                        if ($ui.CancelButton.IsEnabled) { $ui.CancelButton.Content = '停止后续' }
+                        $ui.CancelButton.Content = '停止后续'
                         $ui.StartButton.IsEnabled = $false
-                        $ui.StartButton.Content = '正在确认…'
-                        $ui.StatusTitle.Text = '时间到 · 正在检查并发送'
+                        $ui.StartButton.Content = '正在处理…'
+                        $ui.StatusTitle.Text = '时间到 · 正在读取草稿'
                         $ui.Countdown.Text = ''
                         $ui.Progress.IsIndeterminate = $true
-                        $ui.StatusDetail.Text = '正在检查 Codex 前台与目标草稿，请稍候。'
+                        $ui.StatusDetail.Text = '正在查找各聊天里的非空草稿。'
                         & $state.BeginWorker
                     }
-                } elseif ($state.Phase -in 'Binding', 'Running') {
+                } elseif ($state.Phase -eq 'Running') {
                     $information = $state.Worker.Streams.Information
                     while ($state.InformationCount -lt $information.Count) {
                         $data = $information[$state.InformationCount].MessageData
@@ -1563,42 +1520,7 @@ try {
                             $result = @($state.Worker.EndInvoke($state.Async))
                             $last = @($result | Where-Object { $_.PSObject.Properties['Code'] -and $_.PSObject.Properties['Message'] })
                             if ($last.Count -eq 0) { throw '没有取得本次结果，请检查目标聊天和日志。' }
-                            if ($state.Phase -eq 'Binding') {
-                                if ($last[-1].Binding.Count -and $last[-1].Binding[0].Hash) {
-                                    $state.Binding = $last[-1].Binding
-                                    $count = $state.Binding.Count
-                                    $ui.Progress.IsIndeterminate = $false
-                                    $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
-                                    $state.Phase = 'Waiting'
-                                    $ui.StartButton.IsEnabled = $true
-                                    $ui.StartButton.Content = '重新填写'
-                                    $ui.StatusTitle.Text = '计划已就绪 · {0} 份草稿' -f $count
-                                    $ui.TargetText.Text = '目标  ' + $state.Target.ToString('yyyy-MM-dd  HH:mm:ss')
-                                    $ui.StatusDetail.Text = if ($count -gt 1) { '到点逐份核对，发送间隔 3～5 秒。改动或删除的草稿将跳过。' }
-                                        elseif ($state.Binding[0].Pinned) { '已绑定当前输入框。请保留原聊天和分栏。' }
-                                        elseif ($state.Binding[0].Thread) { '已安排 1 份草稿。到点会切回原聊天，核对一致后发送。' }
-                                        elseif ($state.Binding[0].RowKey) { '已绑定原聊天和草稿。请保持 Codex 打开、屏幕解锁。' }
-                                        else { '已绑定当前输入框。请停留在原聊天，保持屏幕解锁。' }
-                                    if ($last[-1].Excluded) {
-                                        $ui.ErrorText.Text = '另有 {0} 份无法核对聊天或内容，未加入本次计划。' -f $last[-1].Excluded
-                                    }
-                                    & $state.WriteLog ('计划开始：目标=' + $state.Target.ToString('yyyy-MM-dd HH:mm:ss'))
-                                    & $state.WriteLog ('已安排份数=' + $count + '；无法核对份数=' + $last[-1].Excluded)
-                                } else {
-                                    $state.Phase = 'Idle'
-                                    $state.Target = $null
-                                    $ui.Progress.IsIndeterminate = $false
-                                    $ui.DayBox.IsEnabled = $true
-                                    $ui.TimeBox.IsEnabled = $true
-                                    $ui.StartButton.Content = '开始倒计时'
-                                    $ui.StartButton.IsEnabled = $true
-                                    $ui.StatusTitle.Text = '尚未开始倒计时'
-                                    $ui.StatusDetail.Text = '写好草稿后，再点击开始。'
-                                    $ui.ErrorText.Text = $last[-1].Message
-                                }
-                            } else {
-                                & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
-                            }
+                            & $state.Finish ([int]$last[-1].Code) ([string]$last[-1].Message) ([bool]$last[-1].Invoked)
                         } finally {
                             $state.Worker.Dispose()
                             $state.Runspace.Dispose()
@@ -1622,7 +1544,6 @@ try {
         if ($timer) { $timer.Stop() }
         if ($state.Worker) { $state.Worker.Dispose() }
         if ($state.Runspace) { $state.Runspace.Dispose() }
-        $state.Binding = $null
         if ($state.QuotaWorker) {
             try {
                 if ($state.QuotaAsync -and -not $state.QuotaAsync.IsCompleted) { $state.QuotaWorker.Stop() }
@@ -1660,7 +1581,7 @@ try {
     Write-Host ''
     Write-Host '   策略  每份最多检查 2 轮，轮间等 6 秒；每份只调用一次' -ForegroundColor Cyan
     Write-Host '   动作  将 Codex 最大化并切到前台，依次发送全部草稿，间隔 3～5 秒' -ForegroundColor White
-    Write-Host '   准备  保持电脑唤醒、屏幕解锁；新增或改稿后请重新开始' -ForegroundColor Yellow
+    Write-Host '   准备  保持 Codex 打开、电脑唤醒、屏幕解锁。到点发送各聊天的最新草稿' -ForegroundColor Yellow
     Write-Host '   保护  错过目标时间超过 60 秒将取消，避免醒来后突然发送' -ForegroundColor DarkGray
     Write-Host '   取消  输入 q 取消；等待时按 Ctrl+C 或关闭此窗口' -ForegroundColor DarkGray
     while ($true) {
@@ -1691,15 +1612,9 @@ try {
     } else {
         Log ('计划开始：目标=' + $target.ToString('yyyy-MM-dd HH:mm:ss'))
         try { $Host.UI.RawUI.WindowTitle = 'Codex 自动发送 · 等待 ' + $target.ToString('MM-dd HH:mm') } catch { }
-        Initialize-Automation
-        $binding = @(New-DraftBinding)
-        Write-Host ('   已安排 {0} 份草稿' -f $binding.Count) -ForegroundColor White
         Wait-Target $target
-        if (((Get-Date) - $target).TotalSeconds -gt 60) {
-            $result = [pscustomobject]@{ Code = 2; Message = '已错过目标时间超过 60 秒，取消本次发送；请重新设置。' }
-        } else {
-            $result = Invoke-DraftBatch $binding $target
-        }
+        Initialize-Automation
+        $result = Invoke-ScheduledDrafts $target
         Write-Host ''
         Line
         $resultColor = if ($result.Code -eq 0) { 'Green' } else { 'Yellow' }
