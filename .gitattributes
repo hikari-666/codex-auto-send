@@ -1,5 +1,6 @@
 *.cmd -text whitespace=cr-at-eol
 *.ps1 text eol=crlf
+*.cs text eol=lf
 *.xaml text eol=lf
 *.md text eol=lf
 *.png binary

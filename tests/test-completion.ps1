@@ -306,6 +306,54 @@ Assert-Equal $failedAsExpected $true 'Synthetic WPF failure reached the lifecycl
 Assert-Equal $script:failedWorker.InvocationStateInfo.State ([System.Management.Automation.PSInvocationState]::Stopped) 'WPF failure stops its early quota pipeline'
 Assert-Equal $script:failedRunspace.RunspaceStateInfo.State ([System.Management.Automation.Runspaces.RunspaceState]::Closed) 'WPF failure disposes its early quota runspace'
 
+# Inspect the bundled WPF surface without opening the desktop or starting a countdown.
+$layoutChecks = @'
+$timer.Stop()
+& $state.ApplyQuota $script:quotaFixture
+$view = $window.FindName('Viewport')
+$panel = $window.FindName('Hero')
+Assert-Equal $window.FindName('Backdrop').IsHitTestVisible $false 'Artwork never intercepts input'
+Assert-Equal $ui.StartButton.IsDefault $true 'Enter still activates the primary action'
+foreach ($size in @([Windows.Size]::new(604,598), [Windows.Size]::new(664,648), [Windows.Size]::new(1440,900))) {
+    $window.Content.Measure($size)
+    $window.Content.Arrange([Windows.Rect]::new($size))
+    $window.Content.UpdateLayout()
+    Assert-Equal $view.ScrollableWidth 0 'No horizontal clipping'
+    Assert-Equal $view.ScrollableHeight 0 'All actions visible at supported sizes'
+    Assert-Equal ($ui.StartButton.ActualHeight -ge 44) $true 'Primary action remains usable'
+    Assert-Equal ($ui.DayBox.ActualWidth -gt 150) $true 'Day field readable'
+    Assert-Equal ($ui.TimeBox.ActualWidth -gt 200) $true 'Time field readable'
+    if ($expectGlass) {
+        Assert-Equal ($null -ne $glass) $true 'Embedded renderer loaded'
+        $glass.Refresh()
+        foreach ($name in 'Clock','Hero','Policy','DayBox','TimeBox','StartButton','CancelButton') {
+            $node = $window.FindName($name)
+            $material = if ($node -is [Windows.Controls.TextBox] -or $node -is [Windows.Controls.Button]) {
+                $node.Template.FindName('Glass', $node)
+            } else { $node }
+            $lens = $material.Template.FindName('PART_Lens', $material)
+            Assert-Equal $material.IsHitTestVisible $false "$name material ignores clicks"
+            Assert-Equal ($lens.Background -is [Windows.Media.ImageBrush]) $true "$name has sampled artwork"
+            Assert-Equal $lens.Background.IsFrozen $true "$name reuses a frozen lens"
+            Assert-Equal $lens.Background.ImageSource.PixelWidth ([int][math]::Ceiling($lens.ActualWidth)) "$name resized with its host"
+        }
+    } else {
+        Assert-Equal $glass $null 'Static mode works without the renderer'
+        Assert-Equal ($window.FindName('Backdrop').Opacity -lt 1) $true 'Static backdrop is subdued'
+    }
+}
+Assert-Equal $state.Phase 'Idle' 'Changing the layout never starts a plan'
+Assert-Equal $state.Worker $null 'No draft worker created'
+'@
+$expectGlass = -not [System.Windows.SystemParameters]::HighContrast
+$withLayout = $testWindow.Replace($needle, $layoutChecks)
+. ([scriptblock]::Create($withLayout))
+[void](Show-SenderWindow)
+$expectGlass = $false
+$noGlass = $withLayout.Replace('if (-not [System.Windows.SystemParameters]::HighContrast)', 'if ($false)')
+. ([scriptblock]::Create($noGlass))
+[void](Show-SenderWindow)
+
 # Rendering a preview is intentionally local-only, with no early quota query.
 $previewHook = @'
 Assert-Equal $state.QuotaWorker $null 'Preview rendering never creates a quota worker'

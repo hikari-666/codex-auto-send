@@ -6,13 +6,18 @@
 
 <p align="center">
   先定时间，随时改稿。到点依次发送 Windows 版 Codex 各聊天中的最新草稿。<br>
-  深色中文界面 · 实时倒计时 · 一个桌面入口
+  液态玻璃界面 · 实时倒计时 · 中文操作 · 双击安装
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong><br><br>
   <a href="https://github.com/hikari-666/codex-auto-send/archive/refs/heads/main.zip"><strong>↓ 下载 ZIP</strong></a>
   &nbsp;·&nbsp; Windows · Windows PowerShell 5.1 · MIT
+</p>
+
+<p align="center">
+  <img src="assets/sender-window-preview.png" width="620" alt="深色液态玻璃窗口，倒计时、日期、时间和发送间隔均清晰可见">
+  <br><sub>由实际 Windows 界面渲染，使用演示时间。</sub>
 </p>
 
 > **倒计时期间可以随时改稿。** 即使现在一份草稿也没有，也能先定时。到点前新增的会加入，改过的发最新版，已清空的跳过。无需重启倒计时，也不用逐份确认。
@@ -25,7 +30,7 @@
 
 **运行条件**  Windows、Windows PowerShell 5.1 和已登录的 Codex 桌面版。界面使用 WPF。已在 Windows 11 24H2 x64（内部版本 <code>26100.2605</code>）和 Codex <code>26.1215.2850.0</code> 上验证最小化恢复、最大化及前台切换。
 
-**从旧版升级：** 先取消旧计划并关闭定时发送器，再运行新版安装脚本。安装会更新原快捷方式和 <code>%LOCALAPPDATA%\CodexAutoSend</code> 下的文件。升级后需要重新设置计划；安装本身不会启动程序或发送消息。
+**升级**  请等正在执行的计划结束，或先取消计划，再关闭旧窗口并双击新版 **安装.cmd**。安装程序会更新 <code>%LOCALAPPDATA%\CodexAutoSend</code> 下的文件，复用原桌面快捷方式。安装不会启动计时器或发送消息。
 
 ## 安排多份草稿
 
@@ -33,11 +38,6 @@
 2. 在 Codex 中继续写、改或清空草稿。**到点时会处理所有能定位的非空草稿**，包括其他聊天和分栏中的草稿。请提前移走暂时不想发的内容。
 3. 保持 Codex 打开，电脑**唤醒且未锁屏**。到点后工具会恢复、最大化并前置 Codex，依次调用各输入框的发送按钮。没有草稿就结束。
 4. 倒计时中可点 **取消** 或关闭窗口。点 **重新填写** 会撤销旧计划、保留输入的时间。开始执行后可点 **停止后续**，已执行的发送无法撤回。
-
-<p align="center">
-  <img src="assets/sender-window-preview.png" width="640" alt="Codex 定时发送窗口的倒计时示例，使用演示数据">
-  <br><sub>倒计时界面，使用演示数据。</sub>
-</p>
 
 ### 哪些草稿会发
 
@@ -53,6 +53,14 @@
 默认取 **5 小时额度**的刷新时间。只有**周额度剩余为 0** 时才改用周额度。工具会在刷新时间上加 1 分钟，再向上取整到分钟。遇到跨午夜，请核对界面显示的目标日期。
 
 工具先查本机最近 60 秒内可核验的额度事件；没有可用记录时，才通过 Codex 自带 CLI 的 [App Server](https://developers.openai.com/codex/app-server) 走标准输入输出调用只读的 <code>account/rateLimits/read</code>，不打开本地监听端口。两种查询方式都不会切到 Codex 窗口。读不到额度时可手动输入，后台结果不会覆盖手填时间。
+
+## 液态玻璃界面
+
+倒计时、输入框和按钮共用一层蓝紫色背景。边缘会折射背景色带，鼠标经过时高光随之移动。文字和图标独立绘制，始终保持清晰。
+
+- 玻璃效果只采样窗口自己的背景图层，不截取桌面、聊天或其他窗口。
+- 窗口静止时复用已渲染的图像。关闭 Windows 动画后，高光不再跟随鼠标。
+- 高对比度模式或渲染组件无法加载时使用静态界面。无需另装 .NET SDK、NuGet 包或图形工具。
 
 ## 源码与验证
 
@@ -71,10 +79,13 @@ Get-ChildItem .\tests\test-*.ps1 |
 | 路径 | 用途 |
 | --- | --- |
 | <code>src/codex-send.ps1</code>、<code>src/gui-front.ps1</code> | 草稿查找、发送流程和 WPF 窗口 |
+| <code>src/liquid-glass.cs</code> | 玻璃折射、鼠标高光和标题栏配色，构建时嵌入 CMD |
 | <code>assets/</code> | 图标源文件、桌面 ICO 和图片 |
 | <code>codex全屏自动点击发送.cmd</code> | 生成的独立运行程序 |
 | <code>安装.cmd</code>、<code>install.ps1</code> | 当前用户的安装入口 |
 | <code>tests/</code> | 自动检查和可选桌面检查 |
+
+界面测试覆盖最小、默认和大窗口布局，检查玻璃图层、静态回退、重新填写和完成页的唯一关闭按钮。另通过离线模拟额度验证了桌面快捷方式启动和退出。
 
 模拟测试覆盖先定时后写稿、倒计时期间的新增和清空、发送间隔内的修改、跨聊天、分栏、相同内容、取消、间隔和防重复。独立 Windows 测试窗口中，4 个输入框有 1 个被清空，其余 3 个分别触发一次按钮，间隔为 4.92 秒和 3.73 秒。真实 Codex 只测试窗口恢复，未读取或发送真实草稿。Codex 改版可能影响输入框和按钮的识别。
 
@@ -83,5 +94,7 @@ Get-ChildItem .\tests\test-*.ps1 |
 安装可离线完成。倒计时期间只在内存中保存时间。到点后，工具以只读方式读取本机草稿记录和聊天索引，定位聊天并去除重复记录。正文由 Codex 应用发送。本地日志 <code>%TEMP%\codex-send.log</code> 只记录时间、状态和计数，不记录草稿正文、标题或聊天编号。
 
 额度查询使用 Codex 已有登录状态，工具不读取或复制凭据内容。仓库不含本机凭据、账号密码、聊天记录、真实任务编号、运行日志、状态数据库或个人配置。
+
+界面改编自 Outori Nemuri 的 [LiquidGlass.WPF](https://github.com/OutoriNemuri/LiquidGlass.WPF/tree/e85082fccd38e9732230ec06054328fdad0e8fc4)，沿用其分层模板、背景采样和边缘折射方案。适配后的源码和 MIT 版权声明见 [src/liquid-glass.cs](src/liquid-glass.cs)，独立 CMD 也包含声明。
 
 本项目由个人维护，是**非官方本地工具**。Codex、ChatGPT、Codex App 内置 CLI 和工具桥属于 OpenAI 产品，仓库不附带这些产品或其实现。第三方产品的许可和使用条款独立于本项目的 [MIT 许可](LICENSE)。Codex 和 OpenAI 标志的相关权利归各自权利人所有，代码许可不授予商标权。

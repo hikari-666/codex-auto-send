@@ -25,7 +25,7 @@ try {
     $limit=(Get-Date).AddSeconds(10)
     do {
         Start-Sleep -Milliseconds 200
-        foreach($item in @(Get-CimInstance Win32_Process -Filter ('ParentProcessId='+$process.Id) | Where-Object Name -eq 'powershell.exe')){
+        foreach($item in @(Get-CimInstance Win32_Process -OperationTimeoutSec 3 -Property Name,ProcessId -Filter ('ParentProcessId='+$process.Id) | Where-Object Name -eq 'powershell.exe')){
             $candidate=Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
             if($candidate -and $candidate.MainWindowHandle -ne 0 -and $candidate.MainWindowTitle -eq 'Codex 定时发送'){$child=$candidate; break}
         }
@@ -34,15 +34,16 @@ try {
     $ae=[System.Windows.Automation.AutomationElement]
     $window=$ae::FromHandle($child.MainWindowHandle)
     $controls=$window.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-    $names=@($controls | ForEach-Object {$_.Current.Name})
+    $names=@($controls | Where-Object { -not $_.Current.IsOffscreen } | ForEach-Object {$_.Current.Name})
     if ((('等待设置时间' -notin $names) -and ('后台读取额度中' -notin $names)) -or '取消' -notin $names){throw 'Unexpected GUI state'}
+    if ('到点依次发送各聊天的最新草稿。' -notin $names -or '重新填写' -in $names){throw 'Wrong sender version or unexpected active countdown'}
     $pattern=$window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     if($pattern.Current.WindowVisualState -ne [System.Windows.Automation.WindowVisualState]::Normal){throw 'Shortcut opened a minimized or maximized GUI unexpectedly'}
     $pattern.Close()
     $window=$null
     if(-not $process.WaitForExit(5000)){throw 'Owned shortcut test did not close cleanly'}
     if($process.ExitCode -ne 0){throw 'Shortcut launch returned failure'}
-    $ownedCli = @(Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $child.Id) |
+    $ownedCli = @(Get-CimInstance Win32_Process -OperationTimeoutSec 3 -Property Name,CommandLine -Filter ('ParentProcessId=' + $child.Id) |
         Where-Object { $_.Name -eq 'codex.exe' -and $_.CommandLine -like '*app-server --stdio*' })
     if ($ownedCli.Count) { throw 'Closing during quota loading leaked an owned CLI process' }
     'PASS: actual desktop shortcut opened normal-sized GUI in Loading/Idle and closed cleanly with no owned CLI left; no countdown or send.'

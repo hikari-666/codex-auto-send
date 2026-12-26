@@ -3,6 +3,9 @@ $ErrorActionPreference = 'Stop'
 $base = Split-Path $PSScriptRoot -Parent
 $body = [IO.File]::ReadAllText((Join-Path $base 'src\codex-send.ps1'), [Text.Encoding]::UTF8)
 $gui = [IO.File]::ReadAllText((Join-Path $base 'src\gui-front.ps1'), [Text.Encoding]::UTF8)
+$glass = [IO.File]::ReadAllText((Join-Path $base 'src\liquid-glass.cs'), [Text.Encoding]::UTF8)
+if (-not $gui.Contains('/* LIQUID_GLASS_SOURCE */') -or -not $glass.Contains('class LiquidGlass')) { throw 'Missing glass renderer.' }
+$gui = $gui.Replace('/* LIQUID_GLASS_SOURCE */', $glass.TrimEnd())
 [xml]$iconMarkup = [IO.File]::ReadAllText((Join-Path $base 'assets\sender-icon.xaml'), [Text.Encoding]::UTF8)
 $gui = $gui.Replace('    <!-- SenderIcon resource inserted by build-sender.ps1. -->', $iconMarkup.DocumentElement.InnerXml)
 $gui = $gui.Replace('CODEX_MARK_BASE64', [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $base 'assets\codex-mark.png'))))

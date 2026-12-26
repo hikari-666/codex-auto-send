@@ -6,13 +6,18 @@
 
 <p align="center">
   Set a time, keep writing, and send the latest drafts across your Codex chats on Windows.<br>
-  A dark Chinese interface, live countdown, and a desktop shortcut.
+  Liquid glass · Live countdown · Chinese interface · Double-click installer
 </p>
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br><br>
   <a href="https://github.com/hikari-666/codex-auto-send/archive/refs/heads/main.zip"><strong>↓ Download ZIP</strong></a>
   &nbsp;·&nbsp; Windows · Windows PowerShell 5.1 · MIT
+</p>
+
+<p align="center">
+  <img src="assets/sender-window-preview.png" width="620" alt="Dark liquid glass scheduler showing the countdown, date, time, and send interval">
+  <br><sub>Rendered by the Windows app using a sample schedule.</sub>
 </p>
 
 > **You can start with an empty composer.** Add or edit drafts while the timer runs. At the deadline, the sender picks up new drafts, uses the latest text, and skips cleared drafts. No restart or per-chat confirmation needed.
@@ -25,7 +30,7 @@
 
 **Requirements**  Windows, Windows PowerShell 5.1, and the signed-in Codex desktop app. The interface uses WPF. Window restoration, maximization, and foreground focus were tested with Windows 11 24H2 x64 (build <code>26100.2605</code>) and Codex <code>26.1215.2850.0</code>.
 
-**Upgrading?** Cancel any pending plan and close the sender before running the new installer. It updates the same shortcut and files in <code>%LOCALAPPDATA%\CodexAutoSend</code>. Recreate your plan after upgrading. Installation itself does not run the sender or send any messages.
+**Upgrading?** Let any current plan finish or cancel it, close the old window, and double-click the new **安装.cmd**. It updates the files in <code>%LOCALAPPDATA%\CodexAutoSend</code> and reuses the desktop shortcut. Installation never starts a timer or sends messages.
 
 ## Schedule a batch
 
@@ -33,11 +38,6 @@
 2. Keep writing in Codex. **Every nonempty draft the sender can locate at the deadline is eligible**, including drafts in other chats and split panes. Move anything you want to keep unsent out of the composers before then.
 3. Keep Codex open and the computer **awake and unlocked**. When the timer expires, the sender restores, maximizes, and brings Codex to the foreground. It invokes each composer's Send button in turn. If there are no drafts, it finishes without sending.
 4. During the countdown, click **取消** (Cancel) or close the window to cancel. **重新填写** (Edit time) cancels the plan and keeps your entries. Once dispatch begins, **停止后续** (Stop remaining) prevents further calls. It can't undo a previous send.
-
-<p align="center">
-  <img src="assets/sender-window-preview.png" width="640" alt="Codex Auto Send window showing a countdown with demonstration data">
-  <br><sub>Countdown preview with demonstration data.</sub>
-</p>
 
 ### What gets sent
 
@@ -53,6 +53,14 @@ The result describes send-button calls, not delivery receipts. Check the corresp
 The scheduler uses the **five-hour quota reset** unless the **weekly quota has zero remaining**. It adds one minute and rounds up to the next whole minute. Check the displayed target date when the reset is after midnight.
 
 The sender first checks recent local quota events (up to 60 seconds old). If it can't verify those, it queries the Codex app's bundled CLI through the [App Server](https://developers.openai.com/codex/app-server) read-only <code>account/rateLimits/read</code> call over standard input/output, without a local listening port. Neither path brings Codex to the foreground. If no reset is available, enter the time yourself. A quota result won't overwrite a time you already typed.
+
+## Liquid glass
+
+The countdown, input fields, and buttons refract the blue and violet ribbons behind them. Highlights follow the pointer. Text and icons are drawn separately to keep them sharp.
+
+- The effect samples only the app’s decorative background. It never captures the desktop, chats, or other windows.
+- Static layouts reuse the same rendered image. Turning off Windows animations also turns off pointer tracking.
+- High contrast mode or an unavailable renderer selects the static interface. No separate .NET SDK, NuGet package, or graphics tools are required.
 
 ## Source and verification
 
@@ -71,10 +79,13 @@ Get-ChildItem .\tests\test-*.ps1 |
 | Path | Purpose |
 | --- | --- |
 | <code>src/codex-send.ps1</code>, <code>src/gui-front.ps1</code> | Draft discovery, dispatch, and the WPF window |
+| <code>src/liquid-glass.cs</code> | Refraction, pointer highlights, and title bar colors embedded in the launcher at build time |
 | <code>assets/</code> | Icon source, desktop ICO, and artwork |
 | <code>codex全屏自动点击发送.cmd</code> | Generated standalone launcher |
 | <code>安装.cmd</code>, <code>install.ps1</code> | Per-user installer |
 | <code>tests/</code> | Automated checks and optional desktop checks |
+
+UI tests cover the minimum, default, and large window sizes, glass layers, static fallback, rescheduling, and the single close button on completion. Shortcut launch and clean exit were checked with offline quota data.
 
 Synthetic tests cover scheduling before writing, additions and deletions during the countdown, edits between sends, multiple chats and panes, identical text, cancellation, pacing, and duplicate prevention. In an isolated Windows test window, one of four composers was cleared. The other three buttons were each invoked once, 4.92 and 3.73 seconds apart. Only window management was tested on the real Codex app. No real drafts were read or sent. Codex UI updates may affect editor and button recognition.
 
@@ -83,5 +94,7 @@ Synthetic tests cover scheduling before writing, additions and deletions during 
 The installer works offline. During the countdown, the sender keeps the scheduled time in memory. At the deadline it reads the local draft map and chat index in read-only mode to locate chats and remove duplicate records. Codex performs the sends. The local log at <code>%TEMP%\codex-send.log</code> records times, status, and counts. It excludes draft text, titles, and thread IDs.
 
 Quota lookup uses the existing Codex sign-in. The sender does not read or copy credential contents. This repository excludes local credentials, passwords, chats, real task IDs, runtime logs, state databases, and personal settings.
+
+The glass layers, backdrop sampling, and edge refraction are adapted from [LiquidGlass.WPF](https://github.com/OutoriNemuri/LiquidGlass.WPF/tree/e85082fccd38e9732230ec06054328fdad0e8fc4) by Outori Nemuri. The adapted [source and MIT notice](src/liquid-glass.cs) are also embedded in the standalone CMD.
 
 This is a personally maintained, **unofficial local utility**. Codex, ChatGPT, the CLI bundled with Codex App, and its tool bridge are OpenAI products. None of their implementations ship here. Their licenses and terms are separate from this project's [MIT License](LICENSE). Codex and OpenAI marks belong to their respective owners. The code license grants no trademark rights.
