@@ -4,7 +4,7 @@
     $log = $logPath
     $runId = $runIdentifier
     $state = @{
-        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; UserEdited = $false
+        Phase = 'Loading'; ExitCode = 0; Target = $null; Total = 1; Defaults = $null; Edited = @{}
         QuotaWorker = $null; QuotaRunspace = $null; QuotaAsync = $null
         CreateDefault = (Get-Item Function:\Get-DefaultSchedule).ScriptBlock
         Worker = $null; Runspace = $null; Async = $null; InformationCount = 0
@@ -521,9 +521,9 @@
           <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.18*"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock Text="日期 · 日" FontWeight="SemiBold" VerticalAlignment="Center" Margin="1,0,0,8"/>
+        <TextBlock Text="发送日期" FontWeight="SemiBold" VerticalAlignment="Center" Margin="1,0,0,8"/>
         <TextBlock x:Name="MonthText" Foreground="{StaticResource Lilac}" FontSize="12" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="76,0,0,8"/>
-        <TextBlock Text="时间 · 时:分" Grid.Column="2" FontWeight="SemiBold" Margin="1,0,0,8"/>
+        <TextBlock Text="发送时间 · 时:分" Grid.Column="2" FontWeight="SemiBold" Margin="1,0,0,8"/>
         <TextBox Grid.Row="1" x:Name="DayBox" Tag="DD" MaxLength="2" AutomationProperties.Name="日"/>
         <Path Grid.Row="1" Style="{StaticResource LineIcon}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,17,0"
               Data="M 4,4 L 18,4 Q 20,4 20,6 L 20,18 Q 20,20 18,20 L 4,20 Q 2,20 2,18 L 2,6 Q 2,4 4,4 Z M 6,1 L 6,6 M 16,1 L 16,6 M 2,9 L 20,9 M 7,14 L 9,14 M 13,14 L 15,14"/>
@@ -614,7 +614,18 @@
         $today = Get-Date
         $defaults = Get-DefaultSchedule $today
         $state.Defaults = $defaults
-        $ui.MonthText.Text = $today.ToString('yyyy-MM') + ' · 自动'
+        $state.ShowDate = {
+            param([datetime]$Date, [datetime]$Now)
+            $when = switch (($Date.Date - $Now.Date).Days) {
+                0 { '今天' }
+                1 { '明天' }
+                2 { '后天' }
+                default { $Date.ToString('dddd', [cultureinfo]'zh-CN') }
+            }
+            $state.DisplayedDate = $Date.Date
+            $ui.MonthText.Text = $Date.ToString('yyyy-MM') + ' · ' + $when
+        }.GetNewClosure()
+        & $state.ShowDate $defaults.Date $today
         $ui.NowText.Text = $today.ToString('yyyy-MM-dd  dddd     HH:mm')
         $ui.DayBox.Text = $defaults.DayText
         $ui.TimeBox.Text = $defaults.TimeText
@@ -675,21 +686,38 @@ try {
         }.GetNewClosure()
         $timer = [System.Windows.Threading.DispatcherTimer]::new()
         $timer.Interval = [timespan]::FromMilliseconds(50)
+        $state.PreviewTime = {
+            param([datetime]$Now)
+            try {
+                $plan = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text $Now $state.Defaults $state.DisplayedDate
+                if ($plan.NeedsTomorrow) {
+                    & $state.ShowDate $Now $Now
+                    $ui.TargetText.Text = '今天该时刻已过，开始时可改为明天。'
+                } else {
+                    & $state.ShowDate $plan.Target $Now
+                    $label = if ($plan.Target -eq $state.Defaults.Target) { '默认目标  ' } else { '计划目标  ' }
+                    $ui.TargetText.Text = $label + $plan.Target.ToString('yyyy-MM-dd  HH:mm:ss')
+                }
+            } catch {
+                $ui.MonthText.Text = $state.DisplayedDate.ToString('yyyy-MM')
+                $ui.TargetText.Text = '请填写有效的日期和时间'
+            }
+        }.GetNewClosure()
         $state.ApplyQuota = {
             param($Quota)
             $readAt = Get-Date
             $state.Defaults = & $state.CreateDefault $readAt $Quota
-            $ui.MonthText.Text = $readAt.ToString('yyyy-MM') + ' · 自动'
             $ui.NowText.Text = $readAt.ToString('yyyy-MM-dd  dddd     HH:mm')
-            $state.Phase = 'Idle'
             $ui.TimeHint.Text = $state.Defaults.Message
-            if (-not $state.UserEdited) {
-                $ui.DayBox.Text = $state.Defaults.DayText
-                $ui.TimeBox.Text = $state.Defaults.TimeText
+            $state.Phase = 'Filling'
+            if (-not $state.Edited.DayBox) { $ui.DayBox.Text = $state.Defaults.DayText }
+            if (-not $state.Edited.TimeBox) { $ui.TimeBox.Text = $state.Defaults.TimeText }
+            $state.Phase = 'Idle'
+            if ($state.Edited.Count -or $state.Defaults.Target) { & $state.PreviewTime $readAt }
+            else {
+                & $state.ShowDate $readAt $readAt
+                $ui.TargetText.Text = '请填写计划发送时间'
             }
-            $ui.TargetText.Text = if ($state.UserEdited) { '已保留你填写的时间，请核对后开始。' }
-                                 elseif ($state.Defaults.Target) { '默认目标  ' + $state.Defaults.Target.ToString('yyyy-MM-dd  HH:mm:ss') }
-                                 else { '请填写计划发送时间' }
             $ui.StatusTitle.Text = '等待设置时间'
             $ui.StatusDetail.Text = if ($Quota.Source -eq 'Local') { '已从本机近期额度事件读取；确认时间后即可开始。' } elseif ($Quota) { '额度已在后台读取；确认时间后即可开始。' } else { '未能读取额度，可手动填写时间后开始。' }
             $timer.Interval = [timespan]::FromMilliseconds(150)
@@ -700,7 +728,12 @@ try {
         }.GetNewClosure()
         foreach ($box in @($ui.DayBox, $ui.TimeBox)) {
             $box.Add_TextChanged({
-                if ($state.Phase -eq 'Loading') { $state.UserEdited = $true }
+                param($sender, $eventArgs)
+                if ($state.Phase -in 'Loading', 'Idle') { $state.Edited[$sender.Name] = $true }
+                if ($state.Phase -eq 'Idle') {
+                    $ui.ErrorText.Text = ' '
+                    & $state.PreviewTime (Get-Date)
+                }
             }.GetNewClosure())
         }
         $state.Finish = {
@@ -735,6 +768,11 @@ try {
         $ui.StartButton.Add_Click({
             if ($state.Phase -eq 'Done') { $window.Close(); return }
             if ($state.Phase -eq 'Waiting') {
+                # Keep the accepted date, including an explicit move to tomorrow, on re-entry.
+                $state.Defaults.Date = $state.Target.Date
+                $state.Defaults.DayText = $ui.DayBox.Text
+                $state.Defaults.TimeText = $ui.TimeBox.Text
+                $state.Defaults.Target = $state.Target
                 $state.Phase = 'Idle'
                 $state.Target = $null
                 $ui.DayBox.IsEnabled = $true
@@ -753,7 +791,7 @@ try {
             if ($state.Phase -ne 'Idle') { return }
             $ui.ErrorText.Text = ' '
             try {
-                $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults
+                $schedule = & $state.ResolveTarget $ui.DayBox.Text $ui.TimeBox.Text (Get-Date) $state.Defaults $state.DisplayedDate
                 if ($schedule.NeedsTomorrow) {
                     $answer = [System.Windows.MessageBox]::Show($window,
                         ('今天该时刻已过。改为明天 {0:yyyy-MM-dd HH:mm}？' -f $schedule.Target),
@@ -762,8 +800,12 @@ try {
                     if ($answer -ne [System.Windows.MessageBoxResult]::Yes) { return }
                 }
                 $state.Target = $schedule.Target
-                $state.Total = [math]::Max(1, ($state.Target - (Get-Date)).TotalSeconds)
+                $now = Get-Date
+                $state.Total = [math]::Max(1, ($state.Target - $now).TotalSeconds)
                 $state.Phase = 'Waiting'
+                & $state.ShowDate $state.Target $now
+                $ui.DayBox.Text = [string]$state.Target.Day
+                $ui.TimeBox.Text = $state.Target.ToString('HH:mm')
                 $ui.DayBox.IsEnabled = $false
                 $ui.TimeBox.IsEnabled = $false
                 $ui.StartButton.Content = '重新填写'
@@ -794,6 +836,16 @@ try {
         }.GetNewClosure())
         $timer.Add_Tick({
             try {
+                $now = Get-Date
+                $clock = $now.ToString('yyyy-MM-dd  dddd     HH:mm')
+                if ($ui.NowText.Text -ne $clock) {
+                    $ui.NowText.Text = $clock
+                    if ($state.Phase -eq 'Waiting') { & $state.ShowDate $state.Target $now }
+                    elseif ($state.Phase -eq 'Idle') {
+                        if ($ui.TimeBox.Text) { & $state.PreviewTime $now }
+                        elseif (-not $state.Edited.Count -and $state.Defaults.Date -ne $now.Date) { & $state.ApplyQuota $null }
+                    }
+                }
                 if ($state.Phase -eq 'Loading' -and $state.QuotaAsync -and $state.QuotaAsync.IsCompleted) {
                     try {
                         $results = @($state.QuotaWorker.EndInvoke($state.QuotaAsync))
@@ -809,7 +861,7 @@ try {
                         $state.QuotaAsync = $null
                     }
                 } elseif ($state.Phase -eq 'Waiting') {
-                    $remaining = ($state.Target - (Get-Date)).TotalSeconds
+                    $remaining = ($state.Target - $now).TotalSeconds
                     if ($remaining -gt 0) {
                         $wholeSeconds = [int][math]::Ceiling($remaining)
                         $ui.Countdown.Text = '{0:00}:{1:00}:{2:00}' -f [math]::Floor($wholeSeconds / 3600), [math]::Floor(($wholeSeconds % 3600) / 60), ($wholeSeconds % 60)

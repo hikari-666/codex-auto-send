@@ -57,16 +57,16 @@ Assert-Equal ($null -ne $state.QuotaWorker) $true 'Fresh quota read starts while
 $defaults = $state.Defaults
 Assert-Equal $timer.Interval.TotalMilliseconds 150 'After quota loading the normal timer interval is restored'
 $state.Phase = 'Loading'
-$state.UserEdited = $false
+$state.Edited.Clear()
 $ui.TimeBox.Text = '17:42'
-Assert-Equal $state.UserEdited $true 'Typing during quota loading is detected'
+Assert-Equal $state.Edited.TimeBox $true 'Typing during quota loading is detected'
 & $state.ApplyQuota $script:quotaFixture
 Assert-Equal $ui.TimeBox.Text '17:42' 'Background result never overwrites manual typing'
 $ui.DayBox.Text = $defaults.DayText
 $ui.TimeBox.Text = $defaults.TimeText
-$state.UserEdited = $false
+$state.Edited.Clear()
 
-Assert-Equal $ui.DayBox.Text $state.Defaults.DayText 'Default displayed day stays today'
+Assert-Equal $ui.DayBox.Text ([string]$state.Defaults.Target.Day) 'Displayed day matches quota target'
 Assert-Equal $ui.TimeBox.Text (Get-DefaultSchedule $today $script:quotaFixture).TimeText 'Displayed default time comes from quota reset plus buffer'
 Assert-Equal $state.Defaults.Target ($defaults.Target) 'Default future target is retained in GUI state'
 Assert-Equal $state.Phase 'Idle' 'No countdown or worker started'
@@ -142,6 +142,86 @@ Assert-OneClose $ui
 '@
 $testWindow = $definition.Extent.Text.Replace($tick.Extent.Text, ('$state.TestTick = ' + $tick.Arguments[0].Extent.Text))
 . ([scriptblock]::Create($testWindow.Replace($needle, $rejected)))
+[void](Show-SenderWindow)
+
+# Exercise the bundled input fields and actual click handlers with a fixed local clock.
+$dateChecks = @'
+$timer.Stop()
+& $state.ApplyQuota ([pscustomobject]@{ResetAt=[datetime]'2026-12-27T02:11:30';Label='5h'})
+Assert-Equal $ui.NowText.Text.StartsWith('2026-12-26') $true 'Header uses local time, not target date'
+Assert-Equal $ui.DayBox.Text '27' 'Input matches tomorrow in the preview'
+Assert-Equal $ui.MonthText.Text '2026-12 · 明天' 'Date is clearly marked as tomorrow'
+Assert-Equal $ui.TimeBox.Text '02:13' 'Rounded quota time'
+Assert-Equal $ui.TargetText.Text '默认目标  2026-12-27  02:13:00' 'Preview names the exact date'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Target ([datetime]'2026-12-27T02:13:00') 'Start schedules the date shown'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+$ui.TimeBox.Text = '22:00'
+Assert-Equal $ui.TargetText.Text '计划目标  2026-12-27  22:00:00' 'Editing just the time refreshes preview'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Target ([datetime]'2026-12-27T22:00:00') 'Changed time does not jump back to today'
+$state.TestNow = [datetime]'2026-12-27T00:01:00'
+& $state.TestTick
+Assert-Equal $ui.NowText.Text.StartsWith('2026-12-27') $true 'Header moves to the new day at midnight'
+Assert-Equal $ui.NowText.Text.EndsWith('00:01') $true 'Current time keeps ticking'
+Assert-Equal $ui.DayBox.Text '27' 'Clock updates never move the target'
+Assert-Equal $ui.MonthText.Text '2026-12 · 今天' 'Tomorrow becomes today without changing the target'
+Assert-Equal $ui.Countdown.Text '21:59:00' 'Countdown uses the selected local date'
+Assert-Equal $state.Worker $null 'No draft queries during date changes'
+'@
+$calendarWindow = $testWindow.Replace('Get-Date', '$state.TestNow').Replace('$today = $state.TestNow', '$state.TestNow = [datetime]''2026-12-26T21:56:00''; $today = $state.TestNow')
+. ([scriptblock]::Create($calendarWindow.Replace($needle, $dateChecks)))
+[void](Show-SenderWindow)
+
+$yearChecks = @'
+$timer.Stop()
+$state.TestNow = [datetime]'2026-12-31T23:00:00'
+& $state.ApplyQuota ([pscustomobject]@{ResetAt=[datetime]'2026-12-31T23:58:01';Label='5h'})
+Assert-Equal $ui.MonthText.Text '2027-01 · 明天' 'Year and month follow rounded midnight'
+Assert-Equal $ui.DayBox.Text '1' 'January 1 displayed'
+Assert-Equal $ui.TimeBox.Text '00:00' 'Midnight displayed'
+$ui.TimeBox.Text = '00:15'
+Assert-Equal $ui.TargetText.Text '计划目标  2027-01-01  00:15:00' 'New year survives editing minutes'
+$ui.DayBox.Text = '31'
+Assert-Equal $ui.MonthText.Text '2026-12 · 今天' 'Manual today changes the month label too'
+Assert-Equal $ui.TargetText.Text.Contains('明天') $true 'Past time explains confirmation'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Target ([datetime]'2027-01-01T00:15:00') 'Confirmed rollover scheduled'
+Assert-Equal $ui.DayBox.Text '1' 'Accepted tomorrow is written into the field'
+Assert-Equal $ui.MonthText.Text '2027-01 · 明天' 'Confirmed month written back'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+$ui.TimeBox.Text = '00:20'
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Target ([datetime]'2027-01-01T00:20:00') 'Re-entry keeps the confirmed year'
+Assert-Equal $state.Worker $null 'No real worker started'
+'@
+$confirm = $definition.Find({param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'Show' -and $n.Extent.Text.Contains('确认日期')}, $true)
+if (-not $confirm) { throw 'Confirmation hook missing' }
+$calendarWindow = $calendarWindow.Replace($confirm.Extent.Text, '[System.Windows.MessageBoxResult]::Yes')
+. ([scriptblock]::Create($calendarWindow.Replace($needle, $yearChecks)))
+[void](Show-SenderWindow)
+
+$editChecks = @'
+$timer.Stop()
+$state.TestNow = [datetime]'2026-12-31T21:00:00'
+$ui.TimeBox.Text = '22:00'
+& $state.ApplyQuota ([pscustomobject]@{ResetAt=[datetime]'2027-01-02T12:09:00';Label='Weekly'})
+Assert-Equal $ui.TimeBox.Text '22:00' 'Background result preserves the typed time'
+Assert-Equal $ui.DayBox.Text '2' 'Untouched day gets the weekly reset date'
+Assert-Equal $ui.MonthText.Text '2027-01 · 后天' 'Relative date spans New Year'
+$ui.DayBox.Text = '31'
+Assert-Equal $ui.TargetText.Text '计划目标  2026-12-31  22:00:00' 'Earlier date in current month is selectable'
+$state.TestNow = [datetime]'2027-01-01T00:01:00'
+& $state.TestTick
+$ui.StartButton.RaiseEvent([System.Windows.RoutedEventArgs]::new([System.Windows.Controls.Button]::ClickEvent))
+Assert-Equal $state.Phase 'Idle' 'Stale December 31 must not silently turn into January 31'
+Assert-Equal $state.Target $null 'A stale preview cannot start a plan'
+Assert-Equal $ui.ErrorText.Text.Contains('已经过去') $true 'Expired date is explained'
+$ui.DayBox.Text = '2'
+Assert-Equal $ui.TargetText.Text '计划目标  2027-01-02  22:00:00' 'Correcting the date restores preview'
+Assert-Equal $ui.ErrorText.Text.Trim() '' 'Old error clears on edit'
+'@
+. ([scriptblock]::Create($calendarWindow.Replace($needle, $editChecks)))
 [void](Show-SenderWindow)
 
 function New-DraftBinding { [pscustomobject]@{ Key = 'live-editor'; RowKey = '' } }

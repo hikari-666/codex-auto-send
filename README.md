@@ -17,7 +17,7 @@
 
 <p align="center">
   <img src="assets/sender-window-preview.png" width="620" alt="Dark liquid glass scheduler showing the countdown, date, time, and send interval">
-  <br><sub>Rendered by the Windows app using a sample schedule.</sub>
+  <br><sub>New Year's Eve example rendered on Windows. At 22:30 on December 31, the January 1 target of 01:30 is three hours away.</sub>
 </p>
 
 > **You can start with an empty composer.** Add or edit drafts while the timer runs. At the deadline, the sender picks up new drafts, uses the latest text, and skips cleared drafts. No restart or per-chat confirmation needed.
@@ -50,9 +50,13 @@ The result describes send-button calls, not delivery receipts. Check the corresp
 
 ## How the default time is set
 
-The scheduler uses the **five-hour quota reset** unless the **weekly quota has zero remaining**. It adds one minute and rounds up to the next whole minute. Check the displayed target date when the reset is after midnight.
+The scheduler uses the **five-hour quota reset** unless the **weekly quota has zero remaining**. It adds one minute and rounds up to the next whole minute.
 
-The sender first checks recent local quota events (up to 60 seconds old). If it can't verify those, it queries the Codex app's bundled CLI through the [App Server](https://developers.openai.com/codex/app-server) read-only <code>account/rateLimits/read</code> call over standard input/output, without a local listening port. Neither path brings Codex to the foreground. If no reset is available, enter the time yourself. A quota result won't overwrite a time you already typed.
+The clock at the top right shows **local time**. The **send date** (发送日期) and **send time** (发送时间) both follow the scheduled target, including changes of day, month, and year. Editing only the time keeps the selected date. The target preview updates as you edit.
+
+If you enter a time that has already passed today, the app asks whether to use tomorrow when you start. Confirming updates both the date field and the countdown. Choosing **Edit** (重新填写) keeps that confirmed date.
+
+The sender first checks recent local quota events (up to 60 seconds old). If it can't verify those, it queries the Codex app's bundled CLI through the [App Server](https://developers.openai.com/codex/app-server) read-only <code>account/rateLimits/read</code> call over standard input/output, without a local listening port. Neither path brings Codex to the foreground. If no reset is available, enter the time yourself. The background lookup only fills fields you haven't edited.
 
 ## Liquid glass
 
@@ -85,7 +89,7 @@ Get-ChildItem .\tests\test-*.ps1 |
 | <code>安装.cmd</code>, <code>install.ps1</code> | Per-user installer |
 | <code>tests/</code> | Automated checks and optional desktop checks |
 
-UI tests cover the minimum, default, and large window sizes, glass layers, static fallback, rescheduling, and the single close button on completion. Shortcut launch and clean exit were checked with offline quota data.
+UI tests cover the minimum, default, and large window sizes, glass layers, static fallback, midnight and year-end rollovers, rescheduling, and the single close button on completion. Shortcut launch and clean exit were checked with offline quota data.
 
 Synthetic tests cover scheduling before writing, additions and deletions during the countdown, edits between sends, multiple chats and panes, identical text, cancellation, pacing, and duplicate prevention. In an isolated Windows test window, one of four composers was cleared. The other three buttons were each invoked once, 4.92 and 3.73 seconds apart. Only window management was tested on the real Codex app. No real drafts were read or sent. Codex UI updates may affect editor and button recognition.
 

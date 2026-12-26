@@ -54,13 +54,14 @@ foreach ($time in @('24:00', '04:60', '-1:00', '04:0', '0400', '04:00:01', 'morn
 }
 
 $defaults = Get-DefaultSchedule ([datetime]'2026-12-31T23:00:37') ([pscustomobject]@{ ResetAt = [datetime]'2027-01-01T04:04:00'; Label = 'Test quota' })
-Assert-Equal $defaults.DayText '31' 'Displayed day remains today across year boundary'
+Assert-Equal $defaults.DayText '1' 'Displayed day follows the actual target across years'
+Assert-Equal $defaults.Date ([datetime]'2027-01-01') 'Input date includes new year and month'
 Assert-Equal $defaults.TimeText '04:05' 'Time is quota reset plus one minute'
 Assert-Equal ($defaults.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 04:05:00' 'Default target includes future year'
-$afterMidnight = Resolve-Target '31' '04:05' ([datetime]'2027-01-01T00:01:00') $defaults
+$afterMidnight = Resolve-Target '1' '04:05' ([datetime]'2027-01-01T00:01:00') $defaults
 Assert-Equal ($afterMidnight.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 04:05:00' 'Open window crosses midnight without moving the plan'
 Assert-Equal $afterMidnight.NeedsTomorrow $false 'Default cross-day plan needs no misleading past-time prompt'
-$canonical = Resolve-Target '31' '4:05' ([datetime]'2026-12-31T23:01:00') $defaults
+$canonical = Resolve-Target '01' '4:05' ([datetime]'2026-12-31T23:01:00') $defaults
 Assert-Equal ($canonical.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 04:05:00' 'Canonical single-hour default stays bound'
 $changedDay = Resolve-Target '2' '04:05' ([datetime]'2027-01-01T00:01:00') $defaults
 Assert-Equal ($changedDay.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-02 04:05:00' 'Manual day overrides default target'
@@ -68,8 +69,20 @@ Assert-Equal $changedDay.NeedsTomorrow $false 'Manual future day needs no confir
 $changedTime = Resolve-Target '31' '05:00' ([datetime]'2026-12-31T23:01:00') $defaults
 Assert-Equal ($changedTime.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 05:00:00' 'Manual past same-day time rolls to tomorrow'
 Assert-Equal $changedTime.NeedsTomorrow $true 'Manual past time still requires confirmation'
-Assert-Throws { Resolve-Target '31' '04:05' ([datetime]'2027-01-01T04:06:00') $defaults } 'Stale displayed default must not silently move another day'
-Assert-Target '3' '' ([datetime]'2026-12-03T23:00:00') '2026-12-04 04:05:00' $false 'Blank time on displayed current day crosses midnight'
+Assert-Throws { Resolve-Target '1' '04:05' ([datetime]'2027-01-01T04:06:00') $defaults } 'Stale displayed default must not silently move another day'
+Assert-Target '3' '' ([datetime]'2026-12-03T23:00:00') '2026-12-04 04:05:00' $true 'Explicit today still requires confirmation for an elapsed default time'
+$yearEnd = [datetime]'2026-12-31T23:01:00'
+Assert-Equal (Resolve-Target '1' '23:59' $yearEnd $defaults).Target ([datetime]'2027-01-01T23:59:00') 'Only changing the time retains the displayed month'
+Assert-Equal (Resolve-Target '2' '05:30' $yearEnd $defaults).Target ([datetime]'2027-01-02T05:30:00') 'Choose another day in the displayed future month'
+Assert-Equal (Resolve-Target '31' '23:45' $yearEnd $defaults).Target ([datetime]'2026-12-31T23:45:00') 'Can still choose today before the year ends'
+$evening = [datetime]'2026-12-26T21:56:00'
+$tomorrow = Get-DefaultSchedule $evening ([pscustomobject]@{ResetAt=[datetime]'2026-12-27T02:11:30';Label='5h'})
+Assert-Equal $tomorrow.DayText '27' 'Next-day reset displays tomorrow'
+Assert-Equal (Resolve-Target $tomorrow.DayText '22:00' $evening $tomorrow).Target ([datetime]'2026-12-27T22:00:00') 'Even a later clock time stays on the displayed day'
+Assert-Equal (Resolve-Target '' '02:20' $evening $tomorrow).NeedsTomorrow $false 'Blank day uses the displayed future date'
+Assert-Equal (Resolve-Target '26' '02:13' $evening $tomorrow).NeedsTomorrow $true 'Explicit day change back to today is respected'
+Assert-Throws { Resolve-Target '27' '18:00' ([datetime]'2027-01-01T12:00:00') $tomorrow } 'A stale day cannot silently change months'
+Assert-Throws { Resolve-Target '1' '04:05' ([datetime]'2027-02-01T02:00:00') $defaults } 'A stale default cannot move forward a month'
 Assert-Target '' '' ([datetime]'2028-02-28T23:30:00') '2028-02-29 04:35:00' $false 'Leap-year default crosses midnight'
 Assert-Target '' '' ([datetime]'2027-02-28T23:30:00') '2027-03-01 04:35:00' $false 'Non-leap default crosses month'
 Assert-Target '4' '' ([datetime]'2026-12-03T08:05:00') '2026-12-04 13:10:00' $false 'Manual day with blank time uses offset clock time'

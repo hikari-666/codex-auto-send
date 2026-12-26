@@ -110,13 +110,23 @@ try{Throws {Read-QuotaRpcResult $reader 2 ([Diagnostics.Stopwatch]::StartNew())}
 
 $now=[datetime]'2026-12-31T23:00:37'
 $defaults=Get-DefaultSchedule $now ([pscustomobject]@{ResetAt=[datetime]'2027-01-01T02:14:20';Label='5 小时额度'})
-Equal $defaults.DayText '31' 'Displayed day stays today'
+Equal $defaults.DayText '1' 'Displayed day follows the new year'
 Equal $defaults.TimeText '02:16' 'Reset plus one minute rounds up'
 Equal ($defaults.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2027-01-01 02:16:00' 'Future year retained'
 Equal ((Resolve-Target '' '' $now $defaults).Target) $defaults.Target 'Blank inputs retain selected reset date'
 $monthly=Get-DefaultSchedule ([datetime]'2028-02-29T23:59:00') ([pscustomobject]@{ResetAt=[datetime]'2028-03-01T00:08:00';Label='周额度'})
 Equal ($monthly.Target.ToString('yyyy-MM-dd HH:mm:ss')) '2028-03-01 00:09:00' 'Leap-month boundary preserved'
+Equal $monthly.DayText '1' 'Leap-month rollover displays first day'
+Equal (Resolve-Target '1' '00:10' ([datetime]'2028-02-29T23:59:00') $monthly).Target ([datetime]'2028-03-01T00:10:00') 'Editing minutes keeps March'
+$rounding=Get-DefaultSchedule $now ([pscustomobject]@{ResetAt=[datetime]'2026-12-31T23:58:01';Label='5h'})
+Equal $rounding.Date ([datetime]'2027-01-01') 'Rounding alone can advance the year'
+Equal $rounding.TimeText '00:00' 'Rounded midnight shown on the correct date'
+$week=Get-DefaultSchedule ([datetime]'2026-12-28T08:00:00') ([pscustomobject]@{ResetAt=[datetime]'2027-01-03T11:04:00';Label='Weekly'})
+Equal $week.DayText '3' 'Weekly reset may be several days ahead'
+Equal (Resolve-Target '3' '09:00' ([datetime]'2026-12-28T08:00:00') $week).Target ([datetime]'2027-01-03T09:00:00') 'Weekly reset date survives a time edit'
+Equal (Resolve-Target '29' '09:00' ([datetime]'2026-12-28T08:00:00') $week).Target ([datetime]'2026-12-29T09:00:00') 'Explicit future day in the current month is available'
 $missing=Get-DefaultSchedule $now
+Equal $missing.DayText '31' 'Missing quota defaults to today'
 Equal $missing.TimeText '' 'No fixed delay fallback'
 Equal $missing.Target $null 'Unavailable quota cannot arm a timer'
 Throws {Resolve-Target '' '' $now $missing} 'Manual time required if quota is unavailable'
