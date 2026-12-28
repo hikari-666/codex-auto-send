@@ -6,7 +6,7 @@
 
 <p align="center">
   Set a time, keep writing, and send the latest drafts across your Codex chats on Windows.<br>
-  Liquid glass · Live countdown · Chinese interface · Double-click installer
+  Liquid glass · System / light / dark themes · Live countdown · Double-click installer
 </p>
 
 <p align="center">
@@ -16,7 +16,8 @@
 </p>
 
 <p align="center">
-  <img src="assets/sender-window-preview.png" width="620" alt="Ice-blue liquid glass scheduler with a translucent paper plane, countdown, date, time, and send interval">
+  <img src="assets/sender-window-preview.png" width="620" alt="Dark ice-blue glass scheduler with transparent application icon and theme selector">
+  <br><img src="assets/sender-window-preview-light.png" width="620" alt="Light ice-blue glass scheduler with matching layout and glass controls">
   <br><sub>New Year's Eve example rendered on Windows. At 22:30 on December 31, the January 1 target of 01:30 is three hours away.</sub>
 </p>
 
@@ -60,13 +61,13 @@ The sender first checks recent local quota events (up to 60 seconds old). If it 
 
 ## Liquid glass
 
-The icy blue and mint glass sits over pearl-blue and lilac ribbons, bringing back the original translucent paper plane and its starlit trail. The rim refracts the decorative background and catches the pointer while text stays clear. The primary action blends pearl white, lilac, ice blue and mint. On narrow displays the entire plane scales uniformly, and on short displays the form scrolls so the buttons remain reachable.
+The original translucent paper plane and its starlit trail sit over pearl-blue and mint ribbons. The application icon has a transparent outer background, including the desktop ICO. The primary actions use a translucent gradient with separately rendered refracting rims and pointer highlights, instead of covering the glass with an opaque color. Choose System (the default), Light, or Dark from the header. System follows the Windows app appearance, and changing it does not restart a countdown or alter inputs. The appearance preference is saved separately in %LOCALAPPDATA%\CodexAutoSend\ui-theme.txt. On narrow displays the plane scales uniformly; short displays scroll to keep actions reachable.
 
 - The effect samples only the app’s decorative background. It never captures the desktop, chats, or other windows.
 - Static layouts reuse the same rendered image. Turning off Windows animations also turns off pointer tracking.
 - High contrast mode or an unavailable renderer selects the static interface. No separate .NET SDK, NuGet package, or graphics tools are required.
 
-To recreate the screenshot from the bundled interface on Windows, run `powershell.exe -NoProfile -STA -File tools/render-preview.ps1` from the project root. It renders a fixed sample off-screen, without querying quota, reading drafts, or scheduling a send.
+To recreate both screenshots from the bundled interface on Windows, run `powershell.exe -NoProfile -STA -File tools/render-preview.ps1 -Theme Dark` and the same command with `-Theme Light`. Use `-Phase Idle` for the start-button state. These fixed off-screen samples do not query quota, read drafts, or schedule a send. `tools/render-icon.ps1` regenerates the transparent PNG and seven-size ICO from the same WPF vector.
 
 ## Source and verification
 

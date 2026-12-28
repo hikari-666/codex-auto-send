@@ -6,7 +6,7 @@
 
 <p align="center">
   先定时间，随时改稿。到点依次发送 Windows 版 Codex 各聊天中的最新草稿。<br>
-  液态玻璃界面 · 实时倒计时 · 中文操作 · 双击安装
+  液态玻璃 · 跟随系统 / 浅色 / 深色 · 实时倒计时 · 双击安装
 </p>
 
 <p align="center">
@@ -16,7 +16,8 @@
 </p>
 
 <p align="center">
-  <img src="assets/sender-window-preview.png" width="620" alt="冰蓝液态玻璃窗口，立体纸飞机、倒计时、日期、时间和发送间隔清晰可见">
+  <img src="assets/sender-window-preview.png" width="620" alt="深色冰蓝液态玻璃界面、透明图标和主题切换">
+  <br><img src="assets/sender-window-preview-light.png" width="620" alt="浅色冰蓝液态玻璃界面，保留纸飞机和相同布局">
   <br><sub>跨年示例 · 12 月 31 日 22:30，距离 1 月 1 日 01:30 还有 3 小时。使用演示时间在 Windows 上渲染。</sub>
 </p>
 
@@ -60,13 +61,13 @@
 
 ## 液态玻璃界面
 
-冰蓝、薄荷绿、珍珠白和淡紫交织成有层次的液态玻璃光带，恢复了原版完整的立体纸飞机、星点和卷曲尾迹。玻璃边缘折射窗口装饰背景，鼠标掠过时高光只沿边缘移动，正文始终清晰。主按钮采用珍珠白到冰蓝、薄荷绿的渐变；窄屏时整架飞机等比缩小，较矮屏幕可向下滚动到操作按钮。
+冰蓝、薄荷绿、珍珠白和淡紫的液态玻璃光带保留了原版完整立体纸飞机、星点和卷曲尾迹。窗口图标及桌面 ICO 已去除外层黑底，使用透明背景。开始倒计时、重新填写等主按钮采用半透明的彩色材质，独立边缘折射和鼠标高光，不再由不透明渐变覆盖玻璃。右上角可选「系统」（默认跟随 Windows 应用主题）、「浅色」、「深色」；改变主题不会重置倒计时或输入。外观偏好单独保存在 %LOCALAPPDATA%\CodexAutoSend\ui-theme.txt。窄屏时飞机等比缩小，较矮屏幕可向下滚动到操作按钮。
 
 - 玻璃效果只采样窗口自己的背景图层，不截取桌面、聊天或其他窗口。
 - 窗口静止时复用已渲染的图像。关闭 Windows 动画后，高光不再跟随鼠标。
 - 高对比度模式或渲染组件无法加载时使用静态界面。无需另装 .NET SDK、NuGet 包或图形工具。
 
-要在 Windows 复现上方截图，请在仓库根目录运行 `powershell.exe -NoProfile -STA -File tools/render-preview.ps1`。它从独立 CMD 中提取界面，用固定的跨年示例在屏幕外绘图，不读额度或草稿，也不启动定时发送。
+在 Windows 复现两张截图：运行 `powershell.exe -NoProfile -STA -File tools/render-preview.ps1 -Theme Dark`，再将 Dark 改为 Light。还可添加 `-Phase Idle` 查看开始倒计时按钮。这些固定示例只在屏幕外绘图，不读额度或草稿，不启动定时发送。`tools/render-icon.ps1` 可从同一 WPF 矢量重新生成透明 PNG 与 7 种尺寸的 ICO。
 
 ## 源码与验证
 
