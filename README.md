@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/sender-window-preview.png" width="620" alt="Dark liquid glass scheduler showing the countdown, date, time, and send interval">
+  <img src="assets/sender-window-preview.png" width="620" alt="Ice-blue liquid glass scheduler with a translucent paper plane, countdown, date, time, and send interval">
   <br><sub>New Year's Eve example rendered on Windows. At 22:30 on December 31, the January 1 target of 01:30 is three hours away.</sub>
 </p>
 
@@ -60,7 +60,7 @@ The sender first checks recent local quota events (up to 60 seconds old). If it 
 
 ## Liquid glass
 
-The countdown sits on a navy surface with a folded paper plane. A thin, refracting rim catches the pointer; the face of each control stays clear. The date and time inputs have quieter outlines than the primary action. On short displays the form scrolls, so the buttons remain reachable.
+The icy blue and mint glass sits over pearl-blue and lilac ribbons, bringing back the original translucent paper plane and its starlit trail. The rim refracts the decorative background and catches the pointer while text stays clear. The primary action blends pearl white, lilac, ice blue and mint. On narrow displays the entire plane scales uniformly, and on short displays the form scrolls so the buttons remain reachable.
 
 - The effect samples only the app’s decorative background. It never captures the desktop, chats, or other windows.
 - Static layouts reuse the same rendered image. Turning off Windows animations also turns off pointer tracking.

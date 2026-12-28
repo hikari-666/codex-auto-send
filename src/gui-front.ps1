@@ -39,27 +39,27 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Codex 定时发送" Width="680" Height="690" MinWidth="540" MinHeight="420"
-        WindowStartupLocation="CenterScreen" Background="#162232" Foreground="#F4F5FC"
+        WindowStartupLocation="CenterScreen" Background="#192D58" Foreground="#F4F8FF"
         FontFamily="Microsoft YaHei UI, Segoe UI Emoji" FontSize="14"
         UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <!-- SenderIcon resource inserted by build-sender.ps1. -->
-    <SolidColorBrush x:Key="Secondary" Color="#BECBD8"/>
-    <SolidColorBrush x:Key="Lilac" Color="#BFD9ED"/>
-    <SolidColorBrush x:Key="Mint" Color="#AAE9D8"/>
+    <SolidColorBrush x:Key="Secondary" Color="#DAE6FF"/>
+    <SolidColorBrush x:Key="Lilac" Color="#D2E5FF"/>
+    <SolidColorBrush x:Key="Mint" Color="#A0FFE5"/>
     <!-- One broken-light rim; the centre stays clear for type. -->
     <LinearGradientBrush x:Key="Rim" StartPoint="0,0" EndPoint="0.94,1">
-      <GradientStop Offset="0" Color="#A2C0E2EB"/>
-      <GradientStop Offset="0.24" Color="#446F929F"/>
-      <GradientStop Offset="0.58" Color="#23687D93"/>
-      <GradientStop Offset="0.85" Color="#406E879E"/>
-      <GradientStop Offset="1" Color="#8098ACCA"/>
+      <GradientStop Offset="0" Color="#D4E0F8FF"/>
+      <GradientStop Offset="0.24" Color="#6DAAC8FF"/>
+      <GradientStop Offset="0.58" Color="#389AB9E5"/>
+      <GradientStop Offset="0.85" Color="#6489E7F5"/>
+      <GradientStop Offset="1" Color="#BCB8FCF9"/>
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="Specular" StartPoint="0,0" EndPoint="0.16,1">
-      <GradientStop Offset="0" Color="#16D7F5FF"/>
-      <GradientStop Offset="0.12" Color="#05D7F5FF"/>
-      <GradientStop Offset="0.66" Color="#00D7F5FF"/>
-      <GradientStop Offset="1" Color="#07B5C6EE"/>
+      <GradientStop Offset="0" Color="#31E0F8FF"/>
+      <GradientStop Offset="0.12" Color="#0DE0F8FF"/>
+      <GradientStop Offset="0.66" Color="#00E0F8FF"/>
+      <GradientStop Offset="1" Color="#10D2E8FF"/>
     </LinearGradientBrush>
     <!-- GlassSurface layers adapted from LiquidGlass.WPF. See src/liquid-glass.cs for the MIT notice. -->
     <Style x:Key="GlassSurface" TargetType="ContentControl">
@@ -67,7 +67,7 @@
       <Setter Property="IsTabStop" Value="False"/>
       <Setter Property="Focusable" Value="False"/>
       <Setter Property="Tag" Value="16"/>
-      <Setter Property="Background" Value="#BA182A39"/>
+      <Setter Property="Background" Value="#A8243A67"/>
       <Setter Property="BorderBrush" Value="{StaticResource Rim}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Template">
@@ -86,7 +86,7 @@
       </Setter>
     </Style>
     <Style TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#F4F5FC"/>
+      <Setter Property="Foreground" Value="#F4F8FF"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
     <Style x:Key="Hint" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
@@ -109,7 +109,7 @@
       <Setter Property="FontSize" Value="15"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="#F8FAFF"/>
-      <Setter Property="Background" Value="#D02C3A49"/>
+      <Setter Property="Background" Value="#B82B4B82"/>
       <Setter Property="BorderBrush" Value="{StaticResource Rim}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -164,11 +164,11 @@
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Height" Value="58"/>
-      <Setter Property="Background" Value="#E0182635"/>
+      <Setter Property="Background" Value="#B9213670"/>
       <Setter Property="Foreground" Value="#FAFCFF"/>
       <Setter Property="CaretBrush" Value="{StaticResource Lilac}"/>
-      <Setter Property="SelectionBrush" Value="#466F8E"/>
-      <Setter Property="BorderBrush" Value="#7693A9BA"/>
+      <Setter Property="SelectionBrush" Value="#788FDC"/>
+      <Setter Property="BorderBrush" Value="#86B5CEF7"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="19,0,48,0"/>
       <Setter Property="FontSize" Value="29"/>
@@ -180,7 +180,7 @@
             <Grid Background="Transparent">
               <ContentControl x:Name="Glass" Style="{StaticResource GlassSurface}" Tag="13" Background="{TemplateBinding Background}"
                               BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-              <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Foreground="#A7B9CC" FontSize="23"
+              <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Foreground="#C5D8FF" FontSize="23"
                          Margin="{TemplateBinding Padding}" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
               <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="0,0,0,1"
                             HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
@@ -191,12 +191,12 @@
               <Trigger Property="IsKeyboardFocusWithin" Value="True">
                 <Setter TargetName="Glass" Property="BorderBrush" Value="{StaticResource Lilac}"/>
                 <Setter TargetName="Glass" Property="BorderThickness" Value="2"/>
-                <Setter TargetName="Glass" Property="Background" Value="#DF1E3242"/>
+                <Setter TargetName="Glass" Property="Background" Value="#D629477D"/>
                 <Setter TargetName="Watermark" Property="Visibility" Value="Collapsed"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="Glass" Property="Background" Value="#C621303F"/>
-                <Setter TargetName="Glass" Property="BorderBrush" Value="#465E7283"/>
+                <Setter TargetName="Glass" Property="Background" Value="#AD233967"/>
+                <Setter TargetName="Glass" Property="BorderBrush" Value="#5DADCEF4"/>
                 <Setter Property="Foreground" Value="#E1E9FC"/>
               </Trigger>
             </ControlTemplate.Triggers>
@@ -205,45 +205,76 @@
       </Setter>
     </Style>
   </Window.Resources>
-  <Grid Background="#142130" ClipToBounds="True">
-    <!-- A continuous night sky, sampled by the lenses. Only the far edge carries a caustic. -->
+  <Grid Background="#1B2F60" ClipToBounds="True">
+    <!-- Icy sky gradients and two translucent caustics, sampled only by the decorative lenses. -->
     <Grid x:Name="Backdrop" IsHitTestVisible="False" ClipToBounds="True">
       <Grid.Background>
-        <LinearGradientBrush StartPoint="0.12,0" EndPoint="0.82,1">
-          <GradientStop Color="#1D3241" Offset="0"/>
-          <GradientStop Color="#152535" Offset="0.46"/>
-          <GradientStop Color="#182436" Offset="1"/>
+        <LinearGradientBrush StartPoint="0.14,0" EndPoint="0.81,1">
+          <GradientStop Color="#19366E" Offset="0"/>
+          <GradientStop Color="#153D73" Offset="0.44"/>
+          <GradientStop Color="#252D68" Offset="1"/>
         </LinearGradientBrush>
       </Grid.Background>
       <Viewbox Stretch="Fill" SnapsToDevicePixels="False" UseLayoutRounding="False">
         <Canvas Width="664" Height="648" ClipToBounds="True">
-          <Ellipse Width="610" Height="515" Canvas.Left="302" Canvas.Top="-207">
+          <Ellipse Width="790" Height="690" Canvas.Left="240" Canvas.Top="-300">
             <Ellipse.Fill>
               <RadialGradientBrush>
-                <GradientStop Color="#655AADB0" Offset="0"/>
-                <GradientStop Color="#32467D9B" Offset="0.53"/>
-                <GradientStop Color="#00467D9B" Offset="1"/>
+                <GradientStop Color="#DF4CDBD8" Offset="0"/>
+                <GradientStop Color="#963A93E9" Offset="0.51"/>
+                <GradientStop Color="#003682D9" Offset="1"/>
               </RadialGradientBrush>
             </Ellipse.Fill>
           </Ellipse>
-          <Path Data="M 494,-24 C 552,32 604,157 706,197 L 706,243 C 597,184 544,47 494,-24 Z">
+          <Ellipse Width="750" Height="680" Canvas.Left="-458" Canvas.Top="-70">
+            <Ellipse.Fill>
+              <RadialGradientBrush>
+                <GradientStop Color="#AA8266F5" Offset="0"/>
+                <GradientStop Color="#583F73E6" Offset="0.60"/>
+                <GradientStop Color="#003F73E6" Offset="1"/>
+              </RadialGradientBrush>
+            </Ellipse.Fill>
+          </Ellipse>
+          <Path Data="M 225,307 C 516,314 476,61 672,-16 L 726,117 C 580,61 550,211 454,250 C 392,276 319,284 225,307 Z">
             <Path.Fill>
-              <LinearGradientBrush StartPoint="0.1,0.12" EndPoint="0.86,0.86">
-                <GradientStop Offset="0" Color="#007CADD2"/>
-                <GradientStop Offset="0.60" Color="#286DADBC"/>
-                <GradientStop Offset="1" Color="#0088A8B4"/>
+              <LinearGradientBrush StartPoint="0.04,0.85" EndPoint="0.92,0.14">
+                <GradientStop Offset="0" Color="#007CCFFF"/>
+                <GradientStop Offset="0.38" Color="#6C95A3FF"/>
+                <GradientStop Offset="0.68" Color="#A36DD9FF"/>
+                <GradientStop Offset="0.9" Color="#BE9AFBE0"/>
+                <GradientStop Offset="1" Color="#D5EDFDFC"/>
               </LinearGradientBrush>
             </Path.Fill>
           </Path>
-          <Ellipse Width="630" Height="530" Canvas.Left="255" Canvas.Top="334">
+          <Path Data="M 225,307 C 505,309 475,67 675,-14 L 679,-10 C 482,67 518,317 225,307 Z">
+            <Path.Fill>
+              <LinearGradientBrush StartPoint="0.05,0.9" EndPoint="0.91,0.02">
+                <GradientStop Offset="0" Color="#00DDF8FF"/>
+                <GradientStop Offset="0.58" Color="#53CAEAFF"/>
+                <GradientStop Offset="1" Color="#98F0FFFC"/>
+              </LinearGradientBrush>
+            </Path.Fill>
+          </Path>
+          <Ellipse Width="780" Height="540" Canvas.Left="190" Canvas.Top="345">
             <Ellipse.Fill>
               <RadialGradientBrush>
-                <GradientStop Color="#444D547F" Offset="0"/>
-                <GradientStop Color="#1B475570" Offset="0.55"/>
-                <GradientStop Color="#00475570" Offset="1"/>
+                <GradientStop Color="#986B71E8" Offset="0"/>
+                <GradientStop Color="#464A5DE5" Offset="0.62"/>
+                <GradientStop Color="#004A5DE5" Offset="1"/>
               </RadialGradientBrush>
             </Ellipse.Fill>
           </Ellipse>
+          <Path Data="M -34,692 C 147,485 429,769 715,461 L 701,564 C 449,779 249,509 31,710 Z">
+            <Path.Fill>
+              <LinearGradientBrush StartPoint="0.04,0.92" EndPoint="1,0.23">
+                <GradientStop Offset="0" Color="#5D54D5D5"/>
+                <GradientStop Offset="0.34" Color="#4C4898FA"/>
+                <GradientStop Offset="0.61" Color="#3C8BA8FE"/>
+                <GradientStop Offset="0.91" Color="#597DAFFF"/>
+                <GradientStop Offset="1" Color="#27A4F1DC"/>
+              </LinearGradientBrush>
+            </Path.Fill>
+          </Path>
         </Canvas>
       </Viewbox>
     </Grid>
@@ -255,14 +286,14 @@
           <Setter Property="IsTabStop" Value="False"/>
           <Setter Property="Template"><Setter.Value>
             <ControlTemplate TargetType="RepeatButton">
-              <Border Background="Transparent"><Path x:Name="Arrow" Data="{TemplateBinding Tag}" Stroke="#8DA6B8"
+              <Border Background="Transparent"><Path x:Name="Arrow" Data="{TemplateBinding Tag}" Stroke="#94B7F2"
                 StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center" StrokeLineJoin="Round"/></Border>
               <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Arrow" Property="Stroke" Value="#D5EAEE"/></Trigger></ControlTemplate.Triggers>
             </ControlTemplate>
           </Setter.Value></Setter>
         </Style>
         <ControlTemplate x:Key="ViewportRail" TargetType="ScrollBar">
-          <Grid Background="#192736">
+          <Grid Background="#1B315B">
             <Grid.RowDefinitions><RowDefinition Height="16"/><RowDefinition Height="*"/><RowDefinition Height="16"/></Grid.RowDefinitions>
             <RepeatButton Style="{StaticResource ViewportStep}" Command="{x:Static ScrollBar.LineUpCommand}" AutomationProperties.Name="向上滚动">
               <RepeatButton.Tag><PathGeometry Figures="M1,4 L4,1 7,4"/></RepeatButton.Tag>
@@ -271,10 +302,10 @@
               <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource ViewportStep}"/></Track.DecreaseRepeatButton>
               <Track.Thumb><Thumb MinHeight="24"><Thumb.Template>
                 <ControlTemplate TargetType="Thumb">
-                  <Grid Background="Transparent"><Border x:Name="Grip" Margin="4,1" CornerRadius="4" Background="#657E91"/></Grid>
+                  <Grid Background="Transparent"><Border x:Name="Grip" Margin="4,1" CornerRadius="4" Background="#739BC9"/></Grid>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#8BAABE"/></Trigger>
-                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#ADCFD5"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#9BCFF8"/></Trigger>
+                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#B9FCEC"/></Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Thumb.Template></Thumb></Track.Thumb>
@@ -311,8 +342,8 @@
           <TextBlock Text="到点依次发送各聊天的最新草稿。" FontSize="12" Foreground="{StaticResource Secondary}" Margin="0,4,0,0"/>
         </StackPanel>
         <Grid Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
-          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="#466A899C" Background="#A51C303D"/>
-          <StackPanel Orientation="Horizontal" Margin="14,8">
+          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="#67C4E3FF" Background="#D41B3B74"/>
+          <StackPanel Orientation="Horizontal" Margin="8,8">
             <Path Style="{StaticResource LineIcon}" Stroke="#BFE3FF" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
                   Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
             <TextBlock x:Name="NowText" VerticalAlignment="Center" FontSize="12" Foreground="#F0F5FF"/>
@@ -325,37 +356,68 @@
         <ContentControl x:Name="Hero" Tag="22" Style="{StaticResource GlassSurface}" BorderThickness="1">
           <ContentControl.Background>
             <LinearGradientBrush StartPoint="0.02,0.5" EndPoint="1,0.4">
-              <GradientStop Color="#CE243749" Offset="0"/>
-              <GradientStop Color="#AA263E4B" Offset="0.44"/>
-              <GradientStop Color="#852A4556" Offset="0.72"/>
-              <GradientStop Color="#72395369" Offset="1"/>
+              <GradientStop Color="#C5253978" Offset="0"/>
+              <GradientStop Color="#AE2B487C" Offset="0.44"/>
+              <GradientStop Color="#752C639B" Offset="0.72"/>
+              <GradientStop Color="#433A7E9B" Offset="1"/>
             </LinearGradientBrush>
           </ContentControl.Background>
         </ContentControl>
         <Grid>
           <!-- Folded paper plane; purely decorative, never intercepts controls. -->
+          <!-- Preserve the complete plane artwork; the right column scales the whole scene uniformly on narrow screens. -->
+          <Grid IsHitTestVisible="False">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="0.61*"/><ColumnDefinition Width="0.39*"/></Grid.ColumnDefinitions>
+            <Viewbox Grid.Column="1" MaxWidth="239" MaxHeight="120" Stretch="Uniform" StretchDirection="DownOnly"
+                     HorizontalAlignment="Right" VerticalAlignment="Top" IsHitTestVisible="False">
           <Canvas Width="225" Height="114" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,14,0"
                   IsHitTestVisible="False" ClipToBounds="True" SnapsToDevicePixels="False">
-            <!-- A single tapering trail and three translucent folds, with no glow over the status. -->
-            <Path Stroke="#789BC5CC" StrokeThickness="1" StrokeDashArray="2,5" StrokeDashCap="Round"
-                  Data="M 52,92 C 76,91 98,74 119,62"/>
-            <Path Data="M 96,48 L 191,19 123,61 Z" Stroke="#A5DDEBEE" StrokeThickness="0.8" StrokeLineJoin="Round">
+            <Canvas.RenderTransform><ScaleTransform ScaleX="1.12" ScaleY="1.12" CenterX="174" CenterY="30"/></Canvas.RenderTransform>
+            <Ellipse Canvas.Left="39" Canvas.Top="0" Width="183" Height="114">
+              <Ellipse.Fill>
+                <RadialGradientBrush>
+                  <GradientStop Color="#4663CFCB" Offset="0"/>
+                  <GradientStop Color="#007DADFC" Offset="1"/>
+                </RadialGradientBrush>
+              </Ellipse.Fill>
+            </Ellipse>
+            <Path Stroke="#4E9FAFE5" StrokeThickness="1" Data="M 73,99 L 111,87 M 94,102 L 121,93 M 192,75 L 208,70 M 184,83 L 202,77"/>
+            <Path Stroke="#B7C3F7" StrokeThickness="1.6" StrokeDashArray="2,3.1" StrokeDashCap="Round"
+                  Data="M 6,90 C 37,91 70,53 48,47 C 29,42 31,87 79,80 C 101,77 110,64 122,60"/>
+            <Path Stroke="#DDEAFF" StrokeThickness="1.2" StrokeLineJoin="Round" Data="M 104,48 L 192,17 142,92 136,70 113,79 120,61 Z">
               <Path.Fill>
-                <LinearGradientBrush StartPoint="0.15,0.8" EndPoint="0.9,0">
-                  <GradientStop Color="#94BAC8" Offset="0"/><GradientStop Color="#E2F3F1" Offset="1"/>
+                <LinearGradientBrush StartPoint="0.16,0.82" EndPoint="0.77,0">
+                  <GradientStop Color="#8668FB" Offset="0"/><GradientStop Color="#BE86C6FF" Offset="0.46"/><GradientStop Color="#F4FFFFFF" Offset="1"/>
                 </LinearGradientBrush>
               </Path.Fill>
             </Path>
-            <Path Fill="#7997B1" Data="M 123,61 L 191,19 133,69 118,78 Z"/>
-            <Path Data="M 133,69 L 191,19 145,91 Z" Stroke="#9AC7D9E4" StrokeThickness="0.8" StrokeLineJoin="Round">
+            <Path Fill="#464397" Data="M 113,79 L 137,70 192,17 Z"/>
+            <Path Fill="#AAA7FE" Data="M 113,79 L 120,61 192,17 130,66 Z"/>
+            <Path Stroke="#EDFAFF" StrokeThickness="1" StrokeLineJoin="Round" Data="M 99,48 L 192,17 120,61 Z">
               <Path.Fill>
-                <LinearGradientBrush StartPoint="0.1,1" EndPoint="0.85,0">
-                  <GradientStop Color="#85A7BC" Offset="0"/><GradientStop Color="#BCD9DB" Offset="0.63"/>
-                  <GradientStop Color="#DFEBF1" Offset="1"/>
+                <LinearGradientBrush StartPoint="0.15,0.2" EndPoint="0.65,0.75">
+                  <GradientStop Color="#FFFFFF" Offset="0"/><GradientStop Color="#EEE4FDFF" Offset="0.42"/>
+                  <GradientStop Color="#AD89BCFF" Offset="0.96"/><GradientStop Color="#BEDEF3FF" Offset="1"/>
                 </LinearGradientBrush>
               </Path.Fill>
             </Path>
+            <Path Data="M 130,66 L 192,17 142,93 Z" Stroke="#B4F8FF" StrokeThickness="1.1" StrokeLineJoin="Round">
+              <Path.Fill>
+                <LinearGradientBrush StartPoint="0.27,0.12" EndPoint="0.69,0.88">
+                  <GradientStop Color="#F1F7FFFF" Offset="0"/><GradientStop Color="#E8AFFFF6" Offset="0.42"/>
+                  <GradientStop Color="#CE62DFDF" Offset="0.77"/><GradientStop Color="#C197AAFF" Offset="1"/>
+                </LinearGradientBrush>
+              </Path.Fill>
+            </Path>
+            <Path Fill="#65FFFFFF" Data="M 130,66 L 192,17 151,61 136,78 Z"/>
+            <Path Stroke="#FAFFFFFF" StrokeThickness="1.25" Data="M 100,48 L 192,17 130,66"/>
+            <Path Fill="#EFEDFF" Data="M 80,22 Q 81,29 87,29 Q 81,30 80,36 Q 79,30 73,29 Q 79,28 80,22 Z M 191,46 Q 192,51 197,52 Q 192,53 191,58 Q 190,53 185,52 Q 190,51 191,46 Z"/>
+            <Ellipse Canvas.Left="54" Canvas.Top="20" Width="3" Height="3" Fill="#B6ABF4"/>
+            <Ellipse Canvas.Left="207" Canvas.Top="32" Width="3" Height="3" Fill="#AEDCF4"/>
+            <Ellipse Canvas.Left="169" Canvas.Top="91" Width="4" Height="4" Fill="#A0EBE0"/>
           </Canvas>
+            </Viewbox>
+          </Grid>
           <StackPanel Margin="23,16,23,16">
             <Grid MinHeight="99" Margin="0,0,126,0">
               <StackPanel VerticalAlignment="Center">
@@ -386,15 +448,15 @@
                     </Style>
                   </TextBlock.Style>
                 </TextBlock>
-                <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" FontSize="13" Foreground="#CAD9E5" Margin="0,2,0,0"/>
+                <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" FontSize="13" Foreground="#E3F0FF" Margin="0,2,0,0"/>
               </StackPanel>
             </Grid>
             <ProgressBar x:Name="Progress" Height="5" Minimum="0" Maximum="100" Value="0" BorderThickness="0" Margin="0,11,0,10"
-                         Background="#9620313D" Foreground="{Binding ElementName=StatusTitle, Path=Foreground}">
+                         Background="#88172652" Foreground="{Binding ElementName=StatusTitle, Path=Foreground}">
               <ProgressBar.Template>
                 <ControlTemplate TargetType="ProgressBar">
                   <Grid>
-                    <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3" BorderBrush="#326E8A9F" BorderThickness="0,0,0,1"/>
+                    <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3" BorderBrush="#477CADDF" BorderThickness="0,0,0,1"/>
                     <Border x:Name="PART_Indicator" HorizontalAlignment="Left" CornerRadius="3" Background="{TemplateBinding Foreground}">
                       <Border.OpacityMask>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
@@ -411,7 +473,7 @@
                 </ControlTemplate>
               </ProgressBar.Template>
             </ProgressBar>
-            <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#CBDAE3" FontSize="12"/>
+            <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#EBF5FF" FontSize="12"/>
           </StackPanel>
         </Grid>
       </Grid>
@@ -435,7 +497,7 @@
       </Grid>
 
       <Grid Grid.Row="3">
-        <ContentControl x:Name="Policy" Style="{StaticResource GlassSurface}" Background="#AA203141" BorderBrush="#405A7689"/>
+        <ContentControl x:Name="Policy" Style="{StaticResource GlassSurface}" Background="#B1263567" BorderBrush="#66A2BCED"/>
         <Grid Margin="18,14">
           <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -455,17 +517,17 @@
       <Grid Grid.Row="5">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="134"/></Grid.ColumnDefinitions>
-        <Button x:Name="StartButton" Content="开始倒计时" Foreground="#102634" BorderThickness="1" BorderBrush="#A6CFE7ED" IsDefault="True">
+        <Button x:Name="StartButton" Content="开始倒计时" Foreground="#102634" BorderThickness="1" BorderBrush="#E0F3FEFF" IsDefault="True">
           <Button.Background>
             <LinearGradientBrush StartPoint="0.04,0" EndPoint="0.97,1">
-              <GradientStop Color="#F3B5D9ED" Offset="0"/><GradientStop Color="#F4B2D8E9" Offset="0.32"/>
-              <GradientStop Color="#F4A9D5DD" Offset="0.74"/><GradientStop Color="#F1A5D6D6" Offset="1"/>
+              <GradientStop Color="#F1F4FAFF" Offset="0"/><GradientStop Color="#ECC1D5FF" Offset="0.32"/>
+              <GradientStop Color="#EAA4DEFF" Offset="0.74"/><GradientStop Color="#F0A6F9DE" Offset="1"/>
             </LinearGradientBrush>
           </Button.Background>
         </Button>
         <Button x:Name="CancelButton" Grid.Column="2" Content="取消"/>
         <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="每份草稿只调用一次，不重复补发。状态日志：%TEMP%\codex-send.log"
-                   Foreground="#ACBDCD" FontSize="11" Margin="0,10,0,0" HorizontalAlignment="Center"/>
+                   Foreground="#F7FAFF" FontSize="11" Margin="0,10,0,0" HorizontalAlignment="Center"/>
       </Grid>
     </Grid>
     </ScrollViewer>

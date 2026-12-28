@@ -58,7 +58,7 @@ namespace CodexAutoSend
                 if (SystemParameters.HighContrast) return;
                 try {
                     var hwnd = new WindowInteropHelper(window).Handle;
-                    int dark = 1, caption = 0x302114;
+                    int dark = 1, caption = 0x63351B;
                     DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
                     DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
                 } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
@@ -118,7 +118,7 @@ namespace CodexAutoSend
                     var light = host.Template.FindName("PART_Glint", host) as Border;
                     if (lens == null || light == null || lens.ActualWidth < 2 || lens.ActualHeight < 2) continue;
                     if (!glints.ContainsKey(light)) {
-                        var spot = new RadialGradientBrush(Color.FromArgb(150, 221, 249, 247), Color.FromArgb(0, 177, 210, 227)) {
+                        var spot = new RadialGradientBrush(Color.FromArgb(168, 232, 253, 250), Color.FromArgb(0, 187, 218, 255)) {
                             MappingMode = BrushMappingMode.Absolute, RadiusX = 122, RadiusY = 82,
                             Center = new Point(-300, -300), GradientOrigin = new Point(-300, -300)
                         };
@@ -137,7 +137,7 @@ namespace CodexAutoSend
         {
             int width = (int)Math.Ceiling(lens.ActualWidth), height = (int)Math.Ceiling(lens.ActualHeight);
             double radius = Math.Min(lens.CornerRadius.TopLeft, Math.Min(width, height) / 2.0);
-            double band = Math.Max(1, Math.Min(12, radius * 0.60));
+            double band = Math.Max(1, Math.Min(14, radius * 0.64));
             var output = new byte[width * height * 4];
             for (int y = 0; y < height; y++) {
                 double v = y + 0.5;
@@ -153,7 +153,7 @@ namespace CodexAutoSend
                     double sy = origin.Y + v;
                     int offset = (y * width + x) * 4;
                     double specular = Math.Pow(edge, 5) * (0.36 + 0.64 * Math.Abs((dx + dy) / Math.Max(1, len)));
-                    double shine = 23 * specular;
+                    double shine = 31 * specular;
                     for (int channel = 0; channel < 3; channel++) {
                         double shift = bend * (0.91 + channel * 0.09);
                         int px = Math.Max(0, Math.Min(w - 1, (int)((sx - dx * shift) * scale)));
