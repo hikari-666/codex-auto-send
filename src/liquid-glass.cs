@@ -58,7 +58,7 @@ namespace CodexAutoSend
                 if (SystemParameters.HighContrast) return;
                 try {
                     var hwnd = new WindowInteropHelper(window).Handle;
-                    int dark = 1, caption = 0x281510;
+                    int dark = 1, caption = 0x302114;
                     DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
                     DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
                 } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
@@ -118,12 +118,13 @@ namespace CodexAutoSend
                     var light = host.Template.FindName("PART_Glint", host) as Border;
                     if (lens == null || light == null || lens.ActualWidth < 2 || lens.ActualHeight < 2) continue;
                     if (!glints.ContainsKey(light)) {
-                        var spot = new RadialGradientBrush(Color.FromArgb(31, 234, 250, 255), Color.FromArgb(0, 185, 205, 255)) {
-                            MappingMode = BrushMappingMode.Absolute, RadiusX = 165, RadiusY = 96,
+                        var spot = new RadialGradientBrush(Color.FromArgb(150, 221, 249, 247), Color.FromArgb(0, 177, 210, 227)) {
+                            MappingMode = BrushMappingMode.Absolute, RadiusX = 122, RadiusY = 82,
                             Center = new Point(-300, -300), GradientOrigin = new Point(-300, -300)
                         };
                         glints.Add(light, spot);
-                        light.Background = spot;
+                        // A grazing edge reflection, not a white spotlight over the content.
+                        light.BorderBrush = spot;
                     }
                     var origin = lens.TranslatePoint(new Point(), scene);
                     lens.Background = Refract(pixels, w, h, scale, origin, lens);
@@ -136,7 +137,7 @@ namespace CodexAutoSend
         {
             int width = (int)Math.Ceiling(lens.ActualWidth), height = (int)Math.Ceiling(lens.ActualHeight);
             double radius = Math.Min(lens.CornerRadius.TopLeft, Math.Min(width, height) / 2.0);
-            double band = Math.Max(1, Math.Min(15, radius * 0.66));
+            double band = Math.Max(1, Math.Min(12, radius * 0.60));
             var output = new byte[width * height * 4];
             for (int y = 0; y < height; y++) {
                 double v = y + 0.5;
@@ -148,11 +149,11 @@ namespace CodexAutoSend
                     double len = Math.Sqrt(dx * dx + dy * dy);
                     double edge = Math.Max(0, 1 - (radius - len) / band);
                     double bend = edge * edge * band * 1.35 / Math.Max(1, len);
-                    double sx = origin.X + u + (width * 0.5 - u) * 0.026;
-                    double sy = origin.Y + v + (height * 0.5 - v) * 0.026;
+                    double sx = origin.X + u;
+                    double sy = origin.Y + v;
                     int offset = (y * width + x) * 4;
                     double specular = Math.Pow(edge, 5) * (0.36 + 0.64 * Math.Abs((dx + dy) / Math.Max(1, len)));
-                    double shine = 29 * specular;
+                    double shine = 23 * specular;
                     for (int channel = 0; channel < 3; channel++) {
                         double shift = bend * (0.91 + channel * 0.09);
                         int px = Math.Max(0, Math.Min(w - 1, (int)((sx - dx * shift) * scale)));

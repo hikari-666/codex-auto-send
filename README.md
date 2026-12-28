@@ -60,11 +60,13 @@ The sender first checks recent local quota events (up to 60 seconds old). If it 
 
 ## Liquid glass
 
-The countdown, input fields, and buttons refract the blue and violet ribbons behind them. Highlights follow the pointer. Text and icons are drawn separately to keep them sharp.
+The countdown sits on a navy surface with a folded paper plane. A thin, refracting rim catches the pointer; the face of each control stays clear. The date and time inputs have quieter outlines than the primary action. On short displays the form scrolls, so the buttons remain reachable.
 
 - The effect samples only the app’s decorative background. It never captures the desktop, chats, or other windows.
 - Static layouts reuse the same rendered image. Turning off Windows animations also turns off pointer tracking.
 - High contrast mode or an unavailable renderer selects the static interface. No separate .NET SDK, NuGet package, or graphics tools are required.
+
+To recreate the screenshot from the bundled interface on Windows, run `powershell.exe -NoProfile -STA -File tools/render-preview.ps1` from the project root. It renders a fixed sample off-screen, without querying quota, reading drafts, or scheduling a send.
 
 ## Source and verification
 

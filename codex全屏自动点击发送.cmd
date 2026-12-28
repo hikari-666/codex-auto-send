@@ -998,38 +998,36 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         [xml]$markup = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Codex 定时发送" Width="680" Height="690" MinWidth="620" MinHeight="640"
-        WindowStartupLocation="CenterScreen" Background="#0E111B" Foreground="#F4F5FC"
+        Title="Codex 定时发送" Width="680" Height="690" MinWidth="540" MinHeight="420"
+        WindowStartupLocation="CenterScreen" Background="#162232" Foreground="#F4F5FC"
         FontFamily="Microsoft YaHei UI, Segoe UI Emoji" FontSize="14"
         UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
 <DrawingImage x:Key="SenderIcon" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><DrawingImage.Drawing><DrawingGroup><GeometryDrawing Brush="#111827" Geometry="M 32,5 L 96,5 Q 123,5 123,32 L 123,96 Q 123,123 96,123 L 32,123 Q 5,123 5,96 L 5,32 Q 5,5 32,5 Z"><GeometryDrawing.Pen><Pen Brush="#30394F" Thickness="1.5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B7A0FF" Geometry="M 28,31 Q 25,26 30,21 Q 36,16 43,22 L 47,25 L 32,36 Z M 76,25 L 80,22 Q 87,16 93,21 Q 98,26 95,31 L 91,36 Z" /><GeometryDrawing Brush="#D4C8FF" Geometry="M 57,17 L 65,17 Q 67,17 67,19 L 67,22 L 55,22 L 55,19 Q 55,17 57,17 Z" /><GeometryDrawing Geometry="M 39,97 L 34,104 M 82,97 L 86,103"><GeometryDrawing.Pen><Pen Brush="#9C8ABF" Thickness="5" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#192137"><GeometryDrawing.Geometry><EllipseGeometry Center="61,64" RadiusX="36" RadiusY="36" /></GeometryDrawing.Geometry><GeometryDrawing.Pen><Pen Brush="#343B57" Thickness="5" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 91,44 A 36,36 0 1 0 65,100"><GeometryDrawing.Pen><Pen Thickness="5.5" StartLineCap="Round" EndLineCap="Round"><Pen.Brush><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#D0B7FF" Offset="0" /><GradientStop Color="#8E9BFF" Offset="1" /></LinearGradientBrush></Pen.Brush></Pen></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Geometry="M 61,34 L 61,38 M 31,64 L 35,64 M 60,91 L 60,94"><GeometryDrawing.Pen><Pen Brush="#A2A9CF" Thickness="2" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#242C48" Geometry="M 41,47 L 59,47 C 59,54 56,58 52,63 C 56,68 59,73 59,80 L 41,80 C 41,73 44,68 48,63 C 44,58 41,54 41,47 Z"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#B8A4F7" Geometry="M 45,51 L 55,51 L 50,58 Z" /><GeometryDrawing Brush="#9DE4D7" Geometry="M 44,76 L 56,76 L 50,67 Z" /><GeometryDrawing Geometry="M 40,46 L 60,46 M 40,81 L 60,81"><GeometryDrawing.Pen><Pen Brush="#EBE5FF" Thickness="2.4" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing><ImageDrawing Rect="65,48,26,26" /><!-- Break the lower-right edge of the Codex mark for the terminal glyph. --><GeometryDrawing Brush="#192137" Geometry="M 64.5,71.2 L 91.5,60.2 91.5,74.7 64.5,74.7 Z" /><GeometryDrawing Geometry="M 75,68.8 L 79.7,72.3 75,75.8 M 83.1,75.4 L 89.5,75.4"><GeometryDrawing.Pen><Pen Brush="#AEF3DD" Thickness="2.2" StartLineCap="Round" EndLineCap="Round" LineJoin="Round" /></GeometryDrawing.Pen></GeometryDrawing><GeometryDrawing Brush="#101827" Geometry="M 76,83 L 111,67 Q 114,66 113,70 L 101,107 Q 100,111 97,108 L 89,98 L 79,95 Q 75,94 78,91 L 84,87 Z" /><GeometryDrawing Brush="#93E5D0" Geometry="M 80,84 L 109,71 L 98,105 L 90,95 L 82,92 L 91,84 L 100,78 L 93,90 L 90,95 L 89,89 Z" /><GeometryDrawing Geometry="M 80,101 L 74,106 M 75,96 L 69,101"><GeometryDrawing.Pen><Pen Brush="#93E5D0" Thickness="2.7" StartLineCap="Round" EndLineCap="Round" /></GeometryDrawing.Pen></GeometryDrawing></DrawingGroup></DrawingImage.Drawing></DrawingImage>
-    <SolidColorBrush x:Key="Secondary" Color="#CDD7F0"/>
-    <SolidColorBrush x:Key="Lilac" Color="#DCD4FF"/>
-    <SolidColorBrush x:Key="Mint" Color="#9DFFE4"/>
-    <LinearGradientBrush x:Key="Rim" StartPoint="0.09,0" EndPoint="0.85,1">
-      <GradientStop Offset="0" Color="#D1EBF6FF"/>
-      <GradientStop Offset="0.20" Color="#5CBDC9FF"/>
-      <GradientStop Offset="0.48" Color="#296F7CBB"/>
-      <GradientStop Offset="0.69" Color="#2570D3EF"/>
-      <GradientStop Offset="0.92" Color="#819BDEFF"/>
-      <GradientStop Offset="1" Color="#B1F5FFFF"/>
+    <SolidColorBrush x:Key="Secondary" Color="#BECBD8"/>
+    <SolidColorBrush x:Key="Lilac" Color="#BFD9ED"/>
+    <SolidColorBrush x:Key="Mint" Color="#AAE9D8"/>
+    <!-- One broken-light rim; the centre stays clear for type. -->
+    <LinearGradientBrush x:Key="Rim" StartPoint="0,0" EndPoint="0.94,1">
+      <GradientStop Offset="0" Color="#A2C0E2EB"/>
+      <GradientStop Offset="0.24" Color="#446F929F"/>
+      <GradientStop Offset="0.58" Color="#23687D93"/>
+      <GradientStop Offset="0.85" Color="#406E879E"/>
+      <GradientStop Offset="1" Color="#8098ACCA"/>
     </LinearGradientBrush>
-    <LinearGradientBrush x:Key="Specular" StartPoint="0,0" EndPoint="0,1">
-      <GradientStop Offset="0" Color="#35FFFFFF"/>
-      <GradientStop Offset="0.10" Color="#14FFFFFF"/>
-      <GradientStop Offset="0.38" Color="#07FFFFFF"/>
-      <GradientStop Offset="0.68" Color="#00FFFFFF"/>
-      <GradientStop Offset="0.94" Color="#08B4D4FF"/>
-      <GradientStop Offset="1" Color="#21CBEBFF"/>
+    <LinearGradientBrush x:Key="Specular" StartPoint="0,0" EndPoint="0.16,1">
+      <GradientStop Offset="0" Color="#16D7F5FF"/>
+      <GradientStop Offset="0.12" Color="#05D7F5FF"/>
+      <GradientStop Offset="0.66" Color="#00D7F5FF"/>
+      <GradientStop Offset="1" Color="#07B5C6EE"/>
     </LinearGradientBrush>
     <!-- GlassSurface layers adapted from LiquidGlass.WPF. See src/liquid-glass.cs for the MIT notice. -->
     <Style x:Key="GlassSurface" TargetType="ContentControl">
       <Setter Property="IsHitTestVisible" Value="False"/>
       <Setter Property="IsTabStop" Value="False"/>
       <Setter Property="Focusable" Value="False"/>
-      <Setter Property="Tag" Value="22"/>
-      <Setter Property="Background" Value="#A410182F"/>
+      <Setter Property="Tag" Value="16"/>
+      <Setter Property="Background" Value="#BA182A39"/>
       <Setter Property="BorderBrush" Value="{StaticResource Rim}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Template">
@@ -1039,19 +1037,9 @@ function Show-SenderWindow([string]$PreviewPath = '') {
               <Border x:Name="PART_Lens" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"/>
               <Border x:Name="PART_Tint" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}" Background="{TemplateBinding Background}"/>
               <Border x:Name="PART_Spec" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}" Background="{StaticResource Specular}"/>
-              <Border x:Name="PART_Glint" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}"/>
-              <Border x:Name="PART_Dispersion" Margin="1" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}" BorderThickness="1.2">
-                <Border.BorderBrush>
-                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Offset="0" Color="#53CBB0FF"/>
-                    <GradientStop Offset="0.35" Color="#0AB1D0FF"/>
-                    <GradientStop Offset="0.7" Color="#0FE2EFFF"/>
-                    <GradientStop Offset="1" Color="#428AF7F5"/>
-                  </LinearGradientBrush>
-                </Border.BorderBrush>
-              </Border>
               <Border x:Name="PART_Rim" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}"
                       BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"/>
+              <Border x:Name="PART_Glint" CornerRadius="{Binding CornerRadius, ElementName=PART_Lens}" BorderThickness="1" IsHitTestVisible="False"/>
             </Grid>
           </ControlTemplate>
         </Setter.Value>
@@ -1081,7 +1069,7 @@ function Show-SenderWindow([string]$PreviewPath = '') {
       <Setter Property="FontSize" Value="15"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Foreground" Value="#F8FAFF"/>
-      <Setter Property="Background" Value="#94222C50"/>
+      <Setter Property="Background" Value="#D02C3A49"/>
       <Setter Property="BorderBrush" Value="{StaticResource Rim}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -1091,36 +1079,16 @@ function Show-SenderWindow([string]$PreviewPath = '') {
           <ControlTemplate TargetType="Button">
             <Grid x:Name="Press" Background="Transparent" RenderTransformOrigin="0.5,0.5">
               <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
-              <ContentControl x:Name="Glass" Style="{StaticResource GlassSurface}" Tag="26" Background="{TemplateBinding Background}"
+              <ContentControl x:Name="Glass" Style="{StaticResource GlassSurface}" Tag="15" Background="{TemplateBinding Background}"
                               BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-              <Border CornerRadius="25" Margin="1" IsHitTestVisible="False">
-                <Border.Background>
-                  <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                    <GradientStop Color="#67FFFFFF" Offset="0"/>
-                    <GradientStop Color="#16FFFFFF" Offset="0.25"/>
-                    <GradientStop Color="#00FFFFFF" Offset="0.49"/>
-                    <GradientStop Color="#180F2A76" Offset="0.86"/>
-                    <GradientStop Color="#2AE6FCFF" Offset="1"/>
-                  </LinearGradientBrush>
-                </Border.Background>
-              </Border>
-              <Border x:Name="Tint" CornerRadius="26" Margin="1"/>
-              <Border x:Name="Shine" Height="1.4" VerticalAlignment="Top" Margin="23,1,23,0">
-                <Border.Background>
-                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                    <GradientStop Offset="0" Color="#00FFFFFF"/>
-                    <GradientStop Offset="0.22" Color="#D5FFFFFF"/>
-                    <GradientStop Offset="0.82" Color="#00FFFFFF"/>
-                  </LinearGradientBrush>
-                </Border.Background>
-              </Border>
+              <Border x:Name="Tint" CornerRadius="15" Margin="1"/>
               <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}">
                 <Path x:Name="Glyph" Visibility="Collapsed" Margin="0,0,9,0" VerticalAlignment="Center"
                       SnapsToDevicePixels="False" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.7"
                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                 <ContentPresenter VerticalAlignment="Center"/>
               </StackPanel>
-              <Border x:Name="Focus" CornerRadius="29" Margin="-3" BorderThickness="2" Visibility="Hidden" BorderBrush="#F0ECFF"/>
+              <Border x:Name="Focus" CornerRadius="18" Margin="-3" BorderThickness="2" Visibility="Hidden" BorderBrush="#F0ECFF"/>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="Content" Value="开始倒计时">
@@ -1156,11 +1124,11 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Height" Value="58"/>
-      <Setter Property="Background" Value="#A5091432"/>
+      <Setter Property="Background" Value="#E0182635"/>
       <Setter Property="Foreground" Value="#FAFCFF"/>
       <Setter Property="CaretBrush" Value="{StaticResource Lilac}"/>
-      <Setter Property="SelectionBrush" Value="#9884EF"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Rim}"/>
+      <Setter Property="SelectionBrush" Value="#466F8E"/>
+      <Setter Property="BorderBrush" Value="#7693A9BA"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="19,0,48,0"/>
       <Setter Property="FontSize" Value="29"/>
@@ -1170,9 +1138,9 @@ function Show-SenderWindow([string]$PreviewPath = '') {
         <Setter.Value>
           <ControlTemplate TargetType="TextBox">
             <Grid Background="Transparent">
-              <ContentControl x:Name="Glass" Style="{StaticResource GlassSurface}" Tag="18" Background="{TemplateBinding Background}"
+              <ContentControl x:Name="Glass" Style="{StaticResource GlassSurface}" Tag="13" Background="{TemplateBinding Background}"
                               BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
-              <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Foreground="#B8C5E8" FontSize="23"
+              <TextBlock x:Name="Watermark" Text="{TemplateBinding Tag}" Foreground="#A7B9CC" FontSize="23"
                          Margin="{TemplateBinding Padding}" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
               <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Margin="0,0,0,1"
                             HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
@@ -1183,12 +1151,12 @@ function Show-SenderWindow([string]$PreviewPath = '') {
               <Trigger Property="IsKeyboardFocusWithin" Value="True">
                 <Setter TargetName="Glass" Property="BorderBrush" Value="{StaticResource Lilac}"/>
                 <Setter TargetName="Glass" Property="BorderThickness" Value="2"/>
-                <Setter TargetName="Glass" Property="Background" Value="#C81C1F47"/>
+                <Setter TargetName="Glass" Property="Background" Value="#DF1E3242"/>
                 <Setter TargetName="Watermark" Property="Visibility" Value="Collapsed"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="Glass" Property="Background" Value="#920C1632"/>
-                <Setter TargetName="Glass" Property="BorderBrush" Value="#677785AD"/>
+                <Setter TargetName="Glass" Property="Background" Value="#C621303F"/>
+                <Setter TargetName="Glass" Property="BorderBrush" Value="#465E7283"/>
                 <Setter Property="Foreground" Value="#E1E9FC"/>
               </Trigger>
             </ControlTemplate.Triggers>
@@ -1197,140 +1165,96 @@ function Show-SenderWindow([string]$PreviewPath = '') {
       </Setter>
     </Style>
   </Window.Resources>
-  <Grid Background="#0B1126" ClipToBounds="True">
-    <!-- Only this decorative layer is sampled by the lenses. -->
+  <Grid Background="#142130" ClipToBounds="True">
+    <!-- A continuous night sky, sampled by the lenses. Only the far edge carries a caustic. -->
     <Grid x:Name="Backdrop" IsHitTestVisible="False" ClipToBounds="True">
       <Grid.Background>
-        <LinearGradientBrush StartPoint="0.20,0" EndPoint="0.91,1">
-          <GradientStop Color="#101528" Offset="0"/>
-          <GradientStop Color="#111D37" Offset="0.46"/>
-          <GradientStop Color="#11152F" Offset="0.82"/>
-          <GradientStop Color="#0A1830" Offset="1"/>
+        <LinearGradientBrush StartPoint="0.12,0" EndPoint="0.82,1">
+          <GradientStop Color="#1D3241" Offset="0"/>
+          <GradientStop Color="#152535" Offset="0.46"/>
+          <GradientStop Color="#182436" Offset="1"/>
         </LinearGradientBrush>
       </Grid.Background>
       <Viewbox Stretch="Fill" SnapsToDevicePixels="False" UseLayoutRounding="False">
         <Canvas Width="664" Height="648" ClipToBounds="True">
-          <Ellipse Width="630" Height="640" Canvas.Left="288" Canvas.Top="-177">
+          <Ellipse Width="610" Height="515" Canvas.Left="302" Canvas.Top="-207">
             <Ellipse.Fill>
               <RadialGradientBrush>
-                <GradientStop Color="#6919CFC3" Offset="0"/>
-                <GradientStop Color="#502576CD" Offset="0.44"/>
-                <GradientStop Color="#001574D1" Offset="1"/>
+                <GradientStop Color="#655AADB0" Offset="0"/>
+                <GradientStop Color="#32467D9B" Offset="0.53"/>
+                <GradientStop Color="#00467D9B" Offset="1"/>
               </RadialGradientBrush>
             </Ellipse.Fill>
           </Ellipse>
-          <Ellipse Width="608" Height="590" Canvas.Left="-327" Canvas.Top="4">
+          <Path Data="M 494,-24 C 552,32 604,157 706,197 L 706,243 C 597,184 544,47 494,-24 Z">
+            <Path.Fill>
+              <LinearGradientBrush StartPoint="0.1,0.12" EndPoint="0.86,0.86">
+                <GradientStop Offset="0" Color="#007CADD2"/>
+                <GradientStop Offset="0.60" Color="#286DADBC"/>
+                <GradientStop Offset="1" Color="#0088A8B4"/>
+              </LinearGradientBrush>
+            </Path.Fill>
+          </Path>
+          <Ellipse Width="630" Height="530" Canvas.Left="255" Canvas.Top="334">
             <Ellipse.Fill>
               <RadialGradientBrush>
-                <GradientStop Color="#935B50E3" Offset="0"/>
-                <GradientStop Color="#553551BA" Offset="0.61"/>
-                <GradientStop Color="#002D3672" Offset="1"/>
+                <GradientStop Color="#444D547F" Offset="0"/>
+                <GradientStop Color="#1B475570" Offset="0.55"/>
+                <GradientStop Color="#00475570" Offset="1"/>
               </RadialGradientBrush>
             </Ellipse.Fill>
           </Ellipse>
-          <Ellipse Width="586" Height="505" Canvas.Left="285" Canvas.Top="328">
-            <Ellipse.Fill>
-              <RadialGradientBrush>
-                <GradientStop Color="#985A47D5" Offset="0"/>
-                <GradientStop Color="#4E3A339E" Offset="0.58"/>
-                <GradientStop Color="#00171955" Offset="1"/>
-              </RadialGradientBrush>
-            </Ellipse.Fill>
-          </Ellipse>
-          <!-- A folded, translucent ribbon crosses the countdown and curves behind the inputs. -->
-          <Path Data="M -44,344 C 105,16 316,431 497,155 C 561,58 595,-14 734,-14 L 725,142 C 562,95 558,306 350,294 C 130,282 82,147 -44,395 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0.07,0.74" EndPoint="0.87,0.2">
-                <GradientStop Color="#847D65FE" Offset="0"/>
-                <GradientStop Color="#333661D5" Offset="0.23"/>
-                <GradientStop Color="#5E3F72DC" Offset="0.64"/>
-                <GradientStop Color="#A423BDC2" Offset="0.88"/>
-                <GradientStop Color="#164DA6E7" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Path Data="M 258,296 C 516,304 476,61 672,-16 L 726,117 C 580,61 550,211 454,250 C 392,276 319,284 258,296 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0.6,0.34" EndPoint="0.83,0.77">
-                <GradientStop Color="#02ACFEFF" Offset="0"/>
-                <GradientStop Color="#509DFDFF" Offset="0.24"/>
-                <GradientStop Color="#6D4B8BFE" Offset="0.52"/>
-                <GradientStop Color="#506350EB" Offset="0.73"/>
-                <GradientStop Color="#00421FD0" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Path Data="M 218,313 C 487,295 484,57 687,-26" StrokeThickness="1.1">
-            <Path.Stroke>
-              <LinearGradientBrush StartPoint="0.3,0.8" EndPoint="0.97,0.05">
-                <GradientStop Color="#001989DF" Offset="0"/><GradientStop Color="#A185F5FF" Offset="0.55"/><GradientStop Color="#0082FFFF" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Stroke>
-          </Path>
-          <Path Data="M 708,65 C 494,76 570,458 170,272 C 481,460 518,194 733,224 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0.2,0.8" EndPoint="0.95,0.2">
-                <GradientStop Color="#0032398B" Offset="0"/>
-                <GradientStop Color="#766254FC" Offset="0.47"/>
-                <GradientStop Color="#CE3588FE" Offset="0.78"/>
-                <GradientStop Color="#7358FFE6" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Path Data="M 694,73 C 494,76 570,458 170,272" StrokeThickness="2">
-            <Path.Stroke>
-              <LinearGradientBrush StartPoint="0.15,0.9" EndPoint="0.97,0.15">
-                <GradientStop Color="#006B4BEC" Offset="0"/><GradientStop Color="#896C84FE" Offset="0.47"/><GradientStop Color="#DC8FFFF7" Offset="0.94"/>
-              </LinearGradientBrush>
-            </Path.Stroke>
-          </Path>
-          <Path Data="M -50,368 C 81,144 164,411 337,381 C 104,416 72,270 -37,478 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0,0.45" EndPoint="0.48,0.1">
-                <GradientStop Color="#699681FB" Offset="0"/><GradientStop Color="#91666FFF" Offset="0.44"/><GradientStop Color="#004D4EA9" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Path Data="M -46,666 C 142,391 468,723 710,303 L 695,569 C 417,712 266,388 60,697 Z">
-            <Path.Fill>
-              <LinearGradientBrush StartPoint="0.09,0.95" EndPoint="0.99,0.35">
-                <GradientStop Color="#521782B0" Offset="0"/><GradientStop Color="#8D3461E1" Offset="0.26"/>
-                <GradientStop Color="#41564FA2" Offset="0.49"/><GradientStop Color="#B58B51FA" Offset="0.79"/><GradientStop Color="#301C5E9D" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Fill>
-          </Path>
-          <Path Data="M 64,697 C 248,410 480,758 725,340" StrokeThickness="1.5">
-            <Path.Stroke>
-              <LinearGradientBrush StartPoint="0,0.9" EndPoint="1,0.12">
-                <GradientStop Color="#003E7FFF" Offset="0"/><GradientStop Color="#7D6CCAFD" Offset="0.24"/>
-                <GradientStop Color="#2C5466BE" Offset="0.5"/><GradientStop Color="#A3DFA4FF" Offset="0.84"/><GradientStop Color="#005850A0" Offset="1"/>
-              </LinearGradientBrush>
-            </Path.Stroke>
-          </Path>
-          <Ellipse Width="490" Height="380" Canvas.Left="-155" Canvas.Top="457">
-            <Ellipse.Fill>
-              <RadialGradientBrush>
-                <GradientStop Color="#6414A5CB" Offset="0"/><GradientStop Color="#00177DB5" Offset="1"/>
-              </RadialGradientBrush>
-            </Ellipse.Fill>
-          </Ellipse>
-          <Rectangle Width="664" Height="648">
-            <Rectangle.Fill>
-              <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                <GradientStop Offset="0" Color="#56081229"/>
-                <GradientStop Offset="0.20" Color="#00101936"/>
-                <GradientStop Offset="0.42" Color="#26101C37"/>
-                <GradientStop Offset="0.48" Color="#59141A37"/>
-                <GradientStop Offset="0.57" Color="#23141A37"/>
-                <GradientStop Offset="0.85" Color="#08141A37"/>
-                <GradientStop Offset="1" Color="#CB09132F"/>
-              </LinearGradientBrush>
-            </Rectangle.Fill>
-          </Rectangle>
         </Canvas>
       </Viewbox>
     </Grid>
     <ScrollViewer x:Name="Viewport" Background="Transparent" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <!-- Keep the usable track and native scroll commands; tint only the normal vertical scrollbar. -->
+      <ScrollViewer.Resources>
+        <Style x:Key="ViewportStep" TargetType="RepeatButton">
+          <Setter Property="Focusable" Value="False"/>
+          <Setter Property="IsTabStop" Value="False"/>
+          <Setter Property="Template"><Setter.Value>
+            <ControlTemplate TargetType="RepeatButton">
+              <Border Background="Transparent"><Path x:Name="Arrow" Data="{TemplateBinding Tag}" Stroke="#8DA6B8"
+                StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center" StrokeLineJoin="Round"/></Border>
+              <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Arrow" Property="Stroke" Value="#D5EAEE"/></Trigger></ControlTemplate.Triggers>
+            </ControlTemplate>
+          </Setter.Value></Setter>
+        </Style>
+        <ControlTemplate x:Key="ViewportRail" TargetType="ScrollBar">
+          <Grid Background="#192736">
+            <Grid.RowDefinitions><RowDefinition Height="16"/><RowDefinition Height="*"/><RowDefinition Height="16"/></Grid.RowDefinitions>
+            <RepeatButton Style="{StaticResource ViewportStep}" Command="{x:Static ScrollBar.LineUpCommand}" AutomationProperties.Name="向上滚动">
+              <RepeatButton.Tag><PathGeometry Figures="M1,4 L4,1 7,4"/></RepeatButton.Tag>
+            </RepeatButton>
+            <Track Grid.Row="1" x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource ViewportStep}"/></Track.DecreaseRepeatButton>
+              <Track.Thumb><Thumb MinHeight="24"><Thumb.Template>
+                <ControlTemplate TargetType="Thumb">
+                  <Grid Background="Transparent"><Border x:Name="Grip" Margin="4,1" CornerRadius="4" Background="#657E91"/></Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#8BAABE"/></Trigger>
+                    <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#ADCFD5"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Thumb.Template></Thumb></Track.Thumb>
+              <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Style="{StaticResource ViewportStep}"/></Track.IncreaseRepeatButton>
+            </Track>
+            <RepeatButton Grid.Row="2" Style="{StaticResource ViewportStep}" Command="{x:Static ScrollBar.LineDownCommand}" AutomationProperties.Name="向下滚动">
+              <RepeatButton.Tag><PathGeometry Figures="M1,1 L4,4 7,1"/></RepeatButton.Tag>
+            </RepeatButton>
+          </Grid>
+        </ControlTemplate>
+        <Style TargetType="ScrollBar">
+          <Style.Triggers><MultiDataTrigger><MultiDataTrigger.Conditions>
+            <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="False"/>
+            <Condition Binding="{Binding Orientation, RelativeSource={RelativeSource Self}}" Value="Vertical"/>
+          </MultiDataTrigger.Conditions>
+            <Setter Property="Width" Value="17"/>
+            <Setter Property="Template" Value="{StaticResource ViewportRail}"/>
+          </MultiDataTrigger></Style.Triggers>
+        </Style>
+      </ScrollViewer.Resources>
     <Grid x:Name="Canvas" Margin="26,8,26,6" MaxWidth="760" VerticalAlignment="Center">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -1347,7 +1271,7 @@ function Show-SenderWindow([string]$PreviewPath = '') {
           <TextBlock Text="到点依次发送各聊天的最新草稿。" FontSize="12" Foreground="{StaticResource Secondary}" Margin="0,4,0,0"/>
         </StackPanel>
         <Grid Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
-          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="18" BorderBrush="#67B1D9FF" Background="#92122443"/>
+          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="#466A899C" Background="#A51C303D"/>
           <StackPanel Orientation="Horizontal" Margin="14,8">
             <Path Style="{StaticResource LineIcon}" Stroke="#BFE3FF" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
                   Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
@@ -1358,13 +1282,13 @@ function Show-SenderWindow([string]$PreviewPath = '') {
 
       <!-- A single status surface anchors the countdown, target and progress. -->
       <Grid Grid.Row="1">
-        <ContentControl x:Name="Hero" Tag="28" Style="{StaticResource GlassSurface}" BorderThickness="1.2">
+        <ContentControl x:Name="Hero" Tag="22" Style="{StaticResource GlassSurface}" BorderThickness="1">
           <ContentControl.Background>
             <LinearGradientBrush StartPoint="0.02,0.5" EndPoint="1,0.4">
-              <GradientStop Color="#AB161B43" Offset="0"/>
-              <GradientStop Color="#98122143" Offset="0.44"/>
-              <GradientStop Color="#50233967" Offset="0.72"/>
-              <GradientStop Color="#401A3855" Offset="1"/>
+              <GradientStop Color="#CE243749" Offset="0"/>
+              <GradientStop Color="#AA263E4B" Offset="0.44"/>
+              <GradientStop Color="#852A4556" Offset="0.72"/>
+              <GradientStop Color="#72395369" Offset="1"/>
             </LinearGradientBrush>
           </ContentControl.Background>
         </ContentControl>
@@ -1372,52 +1296,28 @@ function Show-SenderWindow([string]$PreviewPath = '') {
           <!-- Folded paper plane; purely decorative, never intercepts controls. -->
           <Canvas Width="225" Height="114" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,14,0"
                   IsHitTestVisible="False" ClipToBounds="True" SnapsToDevicePixels="False">
-            <Canvas.RenderTransform><ScaleTransform ScaleX="1.12" ScaleY="1.12" CenterX="174" CenterY="30"/></Canvas.RenderTransform>
-            <Ellipse Canvas.Left="39" Canvas.Top="0" Width="183" Height="114">
-              <Ellipse.Fill>
-                <RadialGradientBrush>
-                  <GradientStop Color="#4663CFCB" Offset="0"/>
-                  <GradientStop Color="#007DADFC" Offset="1"/>
-                </RadialGradientBrush>
-              </Ellipse.Fill>
-            </Ellipse>
-            <Path Stroke="#4E9FAFE5" StrokeThickness="1" Data="M 73,99 L 111,87 M 94,102 L 121,93 M 192,75 L 208,70 M 184,83 L 202,77"/>
-            <Path Stroke="#B7C3F7" StrokeThickness="1.6" StrokeDashArray="2,3.1" StrokeDashCap="Round"
-                  Data="M 6,90 C 37,91 70,53 48,47 C 29,42 31,87 79,80 C 101,77 110,64 122,60"/>
-            <Path Stroke="#DDEAFF" StrokeThickness="1.2" StrokeLineJoin="Round" Data="M 104,48 L 192,17 142,92 136,70 113,79 120,61 Z">
+            <!-- A single tapering trail and three translucent folds, with no glow over the status. -->
+            <Path Stroke="#789BC5CC" StrokeThickness="1" StrokeDashArray="2,5" StrokeDashCap="Round"
+                  Data="M 52,92 C 76,91 98,74 119,62"/>
+            <Path Data="M 96,48 L 191,19 123,61 Z" Stroke="#A5DDEBEE" StrokeThickness="0.8" StrokeLineJoin="Round">
               <Path.Fill>
-                <LinearGradientBrush StartPoint="0.16,0.82" EndPoint="0.77,0">
-                  <GradientStop Color="#8668FB" Offset="0"/><GradientStop Color="#BE86C6FF" Offset="0.46"/><GradientStop Color="#F4FFFFFF" Offset="1"/>
+                <LinearGradientBrush StartPoint="0.15,0.8" EndPoint="0.9,0">
+                  <GradientStop Color="#94BAC8" Offset="0"/><GradientStop Color="#E2F3F1" Offset="1"/>
                 </LinearGradientBrush>
               </Path.Fill>
             </Path>
-            <Path Fill="#464397" Data="M 113,79 L 137,70 192,17 Z"/>
-            <Path Fill="#AAA7FE" Data="M 113,79 L 120,61 192,17 130,66 Z"/>
-            <Path Stroke="#EDFAFF" StrokeThickness="1" StrokeLineJoin="Round" Data="M 99,48 L 192,17 120,61 Z">
+            <Path Fill="#7997B1" Data="M 123,61 L 191,19 133,69 118,78 Z"/>
+            <Path Data="M 133,69 L 191,19 145,91 Z" Stroke="#9AC7D9E4" StrokeThickness="0.8" StrokeLineJoin="Round">
               <Path.Fill>
-                <LinearGradientBrush StartPoint="0.15,0.2" EndPoint="0.65,0.75">
-                  <GradientStop Color="#FFFFFF" Offset="0"/><GradientStop Color="#EEE4FDFF" Offset="0.42"/>
-                  <GradientStop Color="#AD89BCFF" Offset="0.96"/><GradientStop Color="#BEDEF3FF" Offset="1"/>
+                <LinearGradientBrush StartPoint="0.1,1" EndPoint="0.85,0">
+                  <GradientStop Color="#85A7BC" Offset="0"/><GradientStop Color="#BCD9DB" Offset="0.63"/>
+                  <GradientStop Color="#DFEBF1" Offset="1"/>
                 </LinearGradientBrush>
               </Path.Fill>
             </Path>
-            <Path Data="M 130,66 L 192,17 142,93 Z" Stroke="#B4F8FF" StrokeThickness="1.1" StrokeLineJoin="Round">
-              <Path.Fill>
-                <LinearGradientBrush StartPoint="0.27,0.12" EndPoint="0.69,0.88">
-                  <GradientStop Color="#F1F7FFFF" Offset="0"/><GradientStop Color="#E8AFFFF6" Offset="0.42"/>
-                  <GradientStop Color="#CE62DFDF" Offset="0.77"/><GradientStop Color="#C197AAFF" Offset="1"/>
-                </LinearGradientBrush>
-              </Path.Fill>
-            </Path>
-            <Path Fill="#65FFFFFF" Data="M 130,66 L 192,17 151,61 136,78 Z"/>
-            <Path Stroke="#FAFFFFFF" StrokeThickness="1.25" Data="M 100,48 L 192,17 130,66"/>
-            <Path Fill="#EFEDFF" Data="M 80,22 Q 81,29 87,29 Q 81,30 80,36 Q 79,30 73,29 Q 79,28 80,22 Z M 191,46 Q 192,51 197,52 Q 192,53 191,58 Q 190,53 185,52 Q 190,51 191,46 Z"/>
-            <Ellipse Canvas.Left="54" Canvas.Top="20" Width="3" Height="3" Fill="#B6ABF4"/>
-            <Ellipse Canvas.Left="207" Canvas.Top="32" Width="3" Height="3" Fill="#AEDCF4"/>
-            <Ellipse Canvas.Left="169" Canvas.Top="91" Width="4" Height="4" Fill="#A0EBE0"/>
           </Canvas>
           <StackPanel Margin="23,16,23,16">
-            <Grid MinHeight="99" Margin="0,0,195,0">
+            <Grid MinHeight="99" Margin="0,0,126,0">
               <StackPanel VerticalAlignment="Center">
                 <DockPanel>
                   <Ellipse Width="8" Height="8" Fill="{Binding Foreground, ElementName=StatusTitle}" Margin="0,1,8,0" Visibility="{Binding Visibility, ElementName=Countdown}"/>
@@ -1446,15 +1346,15 @@ function Show-SenderWindow([string]$PreviewPath = '') {
                     </Style>
                   </TextBlock.Style>
                 </TextBlock>
-                <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" FontSize="13" Foreground="#EBEFFF" Margin="0,2,0,0"/>
+                <TextBlock x:Name="TargetText" Text="目标时间将在开始后显示" FontSize="13" Foreground="#CAD9E5" Margin="0,2,0,0"/>
               </StackPanel>
             </Grid>
             <ProgressBar x:Name="Progress" Height="5" Minimum="0" Maximum="100" Value="0" BorderThickness="0" Margin="0,11,0,10"
-                         Background="#750D1837" Foreground="{Binding ElementName=StatusTitle, Path=Foreground}">
+                         Background="#9620313D" Foreground="{Binding ElementName=StatusTitle, Path=Foreground}">
               <ProgressBar.Template>
                 <ControlTemplate TargetType="ProgressBar">
                   <Grid>
-                    <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3" BorderBrush="#33CDE5FF" BorderThickness="0,0,0,1"/>
+                    <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3" BorderBrush="#326E8A9F" BorderThickness="0,0,0,1"/>
                     <Border x:Name="PART_Indicator" HorizontalAlignment="Left" CornerRadius="3" Background="{TemplateBinding Foreground}">
                       <Border.OpacityMask>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
@@ -1471,7 +1371,7 @@ function Show-SenderWindow([string]$PreviewPath = '') {
                 </ControlTemplate>
               </ProgressBar.Template>
             </ProgressBar>
-            <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#DFEBFF" FontSize="12"/>
+            <TextBlock x:Name="StatusDetail" Text="倒计时期间，可以随时取消或关闭窗口。" Foreground="#CBDAE3" FontSize="12"/>
           </StackPanel>
         </Grid>
       </Grid>
@@ -1495,7 +1395,7 @@ function Show-SenderWindow([string]$PreviewPath = '') {
       </Grid>
 
       <Grid Grid.Row="3">
-        <ContentControl x:Name="Policy" Style="{StaticResource GlassSurface}" Background="#98151B39"/>
+        <ContentControl x:Name="Policy" Style="{StaticResource GlassSurface}" Background="#AA203141" BorderBrush="#405A7689"/>
         <Grid Margin="18,14">
           <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition/></Grid.ColumnDefinitions>
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -1515,17 +1415,17 @@ function Show-SenderWindow([string]$PreviewPath = '') {
       <Grid Grid.Row="5">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition Width="134"/></Grid.ColumnDefinitions>
-        <Button x:Name="StartButton" Content="开始倒计时" Foreground="#101934" BorderThickness="1.2" BorderBrush="#D7EDFDFF" IsDefault="True">
+        <Button x:Name="StartButton" Content="开始倒计时" Foreground="#102634" BorderThickness="1" BorderBrush="#A6CFE7ED" IsDefault="True">
           <Button.Background>
             <LinearGradientBrush StartPoint="0.04,0" EndPoint="0.97,1">
-              <GradientStop Color="#F2E8DCFF" Offset="0"/><GradientStop Color="#E6B0AAFF" Offset="0.32"/>
-              <GradientStop Color="#E897CCFF" Offset="0.74"/><GradientStop Color="#E59CF6EB" Offset="1"/>
+              <GradientStop Color="#F3B5D9ED" Offset="0"/><GradientStop Color="#F4B2D8E9" Offset="0.32"/>
+              <GradientStop Color="#F4A9D5DD" Offset="0.74"/><GradientStop Color="#F1A5D6D6" Offset="1"/>
             </LinearGradientBrush>
           </Button.Background>
         </Button>
         <Button x:Name="CancelButton" Grid.Column="2" Content="取消"/>
         <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="每份草稿只调用一次，不重复补发。状态日志：%TEMP%\codex-send.log"
-                   Foreground="#BCCAE8" FontSize="11" Margin="0,10,0,0" HorizontalAlignment="Center"/>
+                   Foreground="#ACBDCD" FontSize="11" Margin="0,10,0,0" HorizontalAlignment="Center"/>
       </Grid>
     </Grid>
     </ScrollViewer>
@@ -1534,6 +1434,12 @@ function Show-SenderWindow([string]$PreviewPath = '') {
 '@
         $reader = [System.Xml.XmlNodeReader]::new($markup)
         $window = [System.Windows.Markup.XamlReader]::Load($reader)
+        # Keep the initial frame on short/scaled desktops. The window stays freely resizable.
+        $initialArea = [System.Windows.SystemParameters]::WorkArea
+        if ($initialArea.Height -gt 0 -and $initialArea.Width -gt 0) {
+            $window.Height = [Math]::Max($window.MinHeight, [Math]::Min($window.Height, $initialArea.Height))
+            $window.Width = [Math]::Max($window.MinWidth, [Math]::Min($window.Width, $initialArea.Width))
+        }
         $reader.Close()
         $markStream = [IO.MemoryStream]::new([Convert]::FromBase64String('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'))
         try {
@@ -1620,7 +1526,7 @@ namespace CodexAutoSend
                 if (SystemParameters.HighContrast) return;
                 try {
                     var hwnd = new WindowInteropHelper(window).Handle;
-                    int dark = 1, caption = 0x281510;
+                    int dark = 1, caption = 0x302114;
                     DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
                     DwmSetWindowAttribute(hwnd, 35, ref caption, 4);
                 } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
@@ -1680,12 +1586,13 @@ namespace CodexAutoSend
                     var light = host.Template.FindName("PART_Glint", host) as Border;
                     if (lens == null || light == null || lens.ActualWidth < 2 || lens.ActualHeight < 2) continue;
                     if (!glints.ContainsKey(light)) {
-                        var spot = new RadialGradientBrush(Color.FromArgb(31, 234, 250, 255), Color.FromArgb(0, 185, 205, 255)) {
-                            MappingMode = BrushMappingMode.Absolute, RadiusX = 165, RadiusY = 96,
+                        var spot = new RadialGradientBrush(Color.FromArgb(150, 221, 249, 247), Color.FromArgb(0, 177, 210, 227)) {
+                            MappingMode = BrushMappingMode.Absolute, RadiusX = 122, RadiusY = 82,
                             Center = new Point(-300, -300), GradientOrigin = new Point(-300, -300)
                         };
                         glints.Add(light, spot);
-                        light.Background = spot;
+                        // A grazing edge reflection, not a white spotlight over the content.
+                        light.BorderBrush = spot;
                     }
                     var origin = lens.TranslatePoint(new Point(), scene);
                     lens.Background = Refract(pixels, w, h, scale, origin, lens);
@@ -1698,7 +1605,7 @@ namespace CodexAutoSend
         {
             int width = (int)Math.Ceiling(lens.ActualWidth), height = (int)Math.Ceiling(lens.ActualHeight);
             double radius = Math.Min(lens.CornerRadius.TopLeft, Math.Min(width, height) / 2.0);
-            double band = Math.Max(1, Math.Min(15, radius * 0.66));
+            double band = Math.Max(1, Math.Min(12, radius * 0.60));
             var output = new byte[width * height * 4];
             for (int y = 0; y < height; y++) {
                 double v = y + 0.5;
@@ -1710,11 +1617,11 @@ namespace CodexAutoSend
                     double len = Math.Sqrt(dx * dx + dy * dy);
                     double edge = Math.Max(0, 1 - (radius - len) / band);
                     double bend = edge * edge * band * 1.35 / Math.Max(1, len);
-                    double sx = origin.X + u + (width * 0.5 - u) * 0.026;
-                    double sy = origin.Y + v + (height * 0.5 - v) * 0.026;
+                    double sx = origin.X + u;
+                    double sy = origin.Y + v;
                     int offset = (y * width + x) * 4;
                     double specular = Math.Pow(edge, 5) * (0.36 + 0.64 * Math.Abs((dx + dy) / Math.Max(1, len)));
-                    double shine = 29 * specular;
+                    double shine = 23 * specular;
                     for (int channel = 0; channel < 3; channel++) {
                         double shift = bend * (0.91 + channel * 0.09);
                         int px = Math.Max(0, Math.Min(w - 1, (int)((sx - dx * shift) * scale)));
