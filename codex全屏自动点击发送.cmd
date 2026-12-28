@@ -1025,7 +1025,6 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     <Color x:Key="Color_D2DCE7">#D2DCE7</Color>
     <SolidColorBrush x:Key="Brush_DAE6FF" Color="#DAE6FF"/>
     <SolidColorBrush x:Key="Brush_21FFFFFF" Color="#21FFFFFF"/>
-    <SolidColorBrush x:Key="Brush_E5B6DCFC" Color="#E5B6DCFC"/>
     <SolidColorBrush x:Key="Brush_102634" Color="#102634"/>
     <SolidColorBrush x:Key="Brush_F0ECFF" Color="#F0ECFF"/>
     <SolidColorBrush x:Key="Brush_A8243A67" Color="#A8243A67"/>
@@ -1075,8 +1074,6 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     <SolidColorBrush x:Key="Brush_D41B3B74" Color="#D41B3B74"/>
     <SolidColorBrush x:Key="Brush_BFE3FF" Color="#BFE3FF"/>
     <SolidColorBrush x:Key="Brush_F0F5FF" Color="#F0F5FF"/>
-    <SolidColorBrush x:Key="Brush_781B3B74" Color="#781B3B74"/>
-    <SolidColorBrush x:Key="Brush_498CAEF0" Color="#498CAEF0"/>
     <Color x:Key="Color_C5253978">#C5253978</Color>
     <Color x:Key="Color_AE2B487C">#AE2B487C</Color>
     <Color x:Key="Color_752C639B">#752C639B</Color>
@@ -1127,31 +1124,6 @@ function Show-SenderWindow([string]$PreviewPath = '') {
     <SolidColorBrush x:Key="StatusComplete" Color="{DynamicResource Color_96DCC1}"/>
     <SolidColorBrush x:Key="StatusStopped" Color="{DynamicResource Color_E2BF80}"/>
     <SolidColorBrush x:Key="StatusFinishDetail" Color="{DynamicResource Color_D2DCE7}"/>
-    <Style x:Key="ThemeChoice" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="{DynamicResource Brush_DAE6FF}"/>
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="Padding" Value="9,3"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Choice" Background="Transparent" CornerRadius="9" BorderThickness="1" BorderBrush="Transparent"
-                    Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Choice" Property="Background" Value="{DynamicResource Brush_21FFFFFF}"/></Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Choice" Property="Background" Value="{DynamicResource Brush_E5B6DCFC}"/>
-                <Setter Property="Foreground" Value="{DynamicResource Brush_102634}"/>
-              </Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Choice" Property="BorderBrush" Value="{DynamicResource Brush_F0ECFF}"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
     <!-- GlassSurface layers adapted from LiquidGlass.WPF. See src/liquid-glass.cs for the MIT notice. -->
     <Style x:Key="GlassSurface" TargetType="ContentControl">
       <Setter Property="IsHitTestVisible" Value="False"/>
@@ -1448,29 +1420,14 @@ function Show-SenderWindow([string]$PreviewPath = '') {
           <TextBlock Text="Codex 定时发送" FontSize="22" FontWeight="SemiBold"/>
           <TextBlock Text="到点依次发送各聊天的最新草稿。" FontSize="12" Foreground="{DynamicResource Secondary}" Margin="0,4,0,0"/>
         </StackPanel>
-        <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
-          <Grid>
-            <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="{DynamicResource Brush_67C4E3FF}" Background="{DynamicResource Brush_D41B3B74}"/>
-            <StackPanel Orientation="Horizontal" Margin="8,8">
-              <Path Style="{StaticResource LineIcon}" Stroke="{DynamicResource Brush_BFE3FF}" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
-                    Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
-              <TextBlock x:Name="NowText" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Brush_F0F5FF}"/>
-            </StackPanel>
-          </Grid>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,5,0,0">
-            <Border Background="{DynamicResource Brush_D41B3B74}" BorderBrush="{DynamicResource Brush_498CAEF0}" BorderThickness="1" CornerRadius="11" Padding="1">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Text="主题" FontSize="11" Foreground="{DynamicResource Secondary}" Margin="6,0,3,0" VerticalAlignment="Center"/>
-                <RadioButton x:Name="ThemeSystem" Content="系统" GroupName="Appearance" IsChecked="True" Style="{StaticResource ThemeChoice}"
-                             ToolTip="跟随 Windows 应用主题" AutomationProperties.Name="跟随系统主题"/>
-                <RadioButton x:Name="ThemeLight" Content="浅色" GroupName="Appearance" Style="{StaticResource ThemeChoice}"
-                             AutomationProperties.Name="浅色主题"/>
-                <RadioButton x:Name="ThemeDark" Content="深色" GroupName="Appearance" Style="{StaticResource ThemeChoice}"
-                             AutomationProperties.Name="深色主题"/>
-              </StackPanel>
-            </Border>
+        <Grid Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
+          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="{DynamicResource Brush_67C4E3FF}" Background="{DynamicResource Brush_D41B3B74}"/>
+          <StackPanel Orientation="Horizontal" Margin="8,8">
+            <Path Style="{StaticResource LineIcon}" Stroke="{DynamicResource Brush_BFE3FF}" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
+                  Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
+            <TextBlock x:Name="NowText" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Brush_F0F5FF}"/>
           </StackPanel>
-        </StackPanel>
+        </Grid>
       </Grid>
 
       <!-- A single status surface anchors the countdown, target and progress. -->
@@ -1866,7 +1823,7 @@ namespace CodexAutoSend
     }
 
     // Appearance only. Apply() is also the deterministic, offline preview entry point.
-    // Attach delays system/preference I/O to a real HWND and never touches the scheduler.
+    // Attach follows the Windows app theme on a real HWND and never touches the scheduler.
     public sealed class SenderTheme
     {
         [DllImport("dwmapi.dll")]
@@ -1952,9 +1909,6 @@ namespace CodexAutoSend
             { "FAFCFF", "173C68" },
             { "FFADA9", "A31E33" },
             { "FFE0A9", "895607" },
-            { "E5B6DCFC", "E5B1DCF0" },
-            { "781B3B74", "88EDF8FF" },
-            { "498CAEF0", "8D85ADC7" },
             { "96DCC1", "17694F" },
             { "E2BF80", "8B5817" },
             { "D2DCE7", "2C506D" },
@@ -1972,9 +1926,7 @@ namespace CodexAutoSend
         private readonly Window window;
         private readonly LiquidGlass glass;
         private HwndSource source;
-        private string mode = "System";
-        private string preferencePath;
-        private bool updating, closed;
+        private bool closed;
         private bool? currentDark;
 
         private SenderTheme(Window window, LiquidGlass glass)
@@ -1987,34 +1939,11 @@ namespace CodexAutoSend
 
         public static void Attach(Window window, LiquidGlass glass) { new SenderTheme(window, glass); }
 
-        public static string NormalizePreference(string value)
+        // Windows stores AppsUseLightTheme as DWORD 0 (dark) or 1 (light).
+        // Missing, malformed or unexpected values default to the standard light appearance.
+        public static bool IsSystemDark(object registryValue)
         {
-            return value == "Light" || value == "Dark" ? value : "System";
-        }
-
-        public static bool ResolveDark(string choice, bool systemDark)
-        {
-            choice = NormalizePreference(choice);
-            return choice == "Dark" || (choice == "System" && systemDark);
-        }
-
-        public static string LoadPreference(string path)
-        {
-            try { return NormalizePreference(System.IO.File.ReadAllText(path).Trim()); }
-            catch (System.IO.IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (ArgumentException) { }
-            return "System";
-        }
-
-        public static void SavePreference(string path, string choice)
-        {
-            try {
-                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
-                System.IO.File.WriteAllText(path, NormalizePreference(choice));
-            } catch (System.IO.IOException) { }
-              catch (UnauthorizedAccessException) { }
-              catch (ArgumentException) { }
+            return Object.Equals(registryValue, 0);
         }
 
         private static bool GetSystemDark()
@@ -2022,7 +1951,7 @@ namespace CodexAutoSend
             try {
                 using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {
-                    return key != null && Object.Equals(key.GetValue("AppsUseLightTheme", 1), 0);
+                    return key != null && IsSystemDark(key.GetValue("AppsUseLightTheme", 1));
                 }
             } catch (System.Security.SecurityException) { }
               catch (UnauthorizedAccessException) { }
@@ -2058,45 +1987,25 @@ namespace CodexAutoSend
             UseBrush(resources, "StatusFinishDetail", "D2DCE7", dark);
         }
 
-        private RadioButton Choice(string name) { return (RadioButton)window.FindName("Theme" + name); }
-
         private void OnSourceInitialized(object sender, EventArgs e)
         {
-            preferencePath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CodexAutoSend", "ui-theme.txt");
-            mode = LoadPreference(preferencePath);
             source = PresentationSource.FromVisual(window) as HwndSource;
             if (source != null) source.AddHook(ThemeMessage);
-            updating = true;
-            Choice(mode).IsChecked = true;
-            updating = false;
-            Choice("System").Checked += OnChoice;
-            Choice("Light").Checked += OnChoice;
-            Choice("Dark").Checked += OnChoice;
-            RefreshChoice();
-        }
-
-        private void OnChoice(object sender, RoutedEventArgs e)
-        {
-            if (updating || closed) return;
-            mode = NormalizePreference(((RadioButton)sender).Name.Substring(5));
-            // Only an explicit local theme choice writes the dedicated preference.
-            SavePreference(preferencePath, mode);
-            RefreshChoice();
+            RefreshTheme();
         }
 
         private IntPtr ThemeMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (mode == "System" && (message == 0x001A || message == 0x031A)) {
-                window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(RefreshChoice));
+            if (message == 0x001A || message == 0x031A) {
+                window.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(RefreshTheme));
             }
             return IntPtr.Zero;
         }
 
-        private void RefreshChoice()
+        private void RefreshTheme()
         {
             if (closed) return;
-            bool dark = ResolveDark(mode, GetSystemDark());
+            bool dark = GetSystemDark();
             if (currentDark.HasValue && currentDark.Value == dark) return;
             currentDark = dark;
             Apply(window, dark);
@@ -2114,9 +2023,6 @@ namespace CodexAutoSend
         {
             closed = true;
             if (source != null && !source.IsDisposed) source.RemoveHook(ThemeMessage);
-            Choice("System").Checked -= OnChoice;
-            Choice("Light").Checked -= OnChoice;
-            Choice("Dark").Checked -= OnChoice;
             window.SourceInitialized -= OnSourceInitialized;
             window.Closed -= OnClosed;
             source = null;
@@ -2137,9 +2043,6 @@ namespace CodexAutoSend
         if (-not $glass) { $window.FindName('Backdrop').Opacity = 0.35 }
         if ('CodexAutoSend.SenderTheme' -as [type]) {
             [CodexAutoSend.SenderTheme]::Attach($window, $glass)
-        } else {
-            # Static fallback: no fake, unusable theme controls when visual support is unavailable.
-            foreach ($choice in 'ThemeSystem','ThemeLight','ThemeDark') { $window.FindName($choice).IsEnabled = $false }
         }
         $today = Get-Date
         $defaults = Get-DefaultSchedule $today

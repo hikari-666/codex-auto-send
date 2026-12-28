@@ -57,7 +57,6 @@ if (!('CodexAutoSend.LiquidGlass' -as [type])) {
     }
 
 [CodexAutoSend.SenderTheme]::Apply($window, $Theme -eq 'Dark')
-$window.FindName('Theme' + $Theme).IsChecked = $true
 $window.Content.Measure([Windows.Size]::new($Width,$Height))
 $window.Content.Arrange([Windows.Rect]::new(0,0,$Width,$Height))
 $window.Content.UpdateLayout()

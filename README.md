@@ -6,7 +6,7 @@
 
 <p align="center">
   Set a time, keep writing, and send the latest drafts across your Codex chats on Windows.<br>
-  Liquid glass · System / light / dark themes · Live countdown · Double-click installer
+  Liquid glass · Automatic system theme · Live countdown · Double-click installer
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/sender-window-preview.png" width="620" alt="Dark ice-blue glass scheduler with transparent application icon and theme selector">
+  <img src="assets/sender-window-preview.png" width="620" alt="Dark ice-blue glass scheduler with transparent application icon and streamlined header">
   <br><img src="assets/sender-window-preview-light.png" width="620" alt="Light ice-blue glass scheduler with matching layout and glass controls">
   <br><sub>New Year's Eve example rendered on Windows. At 22:30 on December 31, the January 1 target of 01:30 is three hours away.</sub>
 </p>
@@ -61,7 +61,7 @@ The sender first checks recent local quota events (up to 60 seconds old). If it 
 
 ## Liquid glass
 
-The original translucent paper plane and its starlit trail sit over pearl-blue and mint ribbons. The application icon has a transparent outer background, including the desktop ICO. The primary actions use a translucent gradient with separately rendered refracting rims and pointer highlights, instead of covering the glass with an opaque color. Choose System (the default), Light, or Dark from the header. System follows the Windows app appearance, and changing it does not restart a countdown or alter inputs. The appearance preference is saved separately in %LOCALAPPDATA%\CodexAutoSend\ui-theme.txt. On narrow displays the plane scales uniformly; short displays scroll to keep actions reachable.
+The original translucent paper plane and its starlit trail sit over pearl-blue and mint ribbons. The application icon has a transparent outer background, including the desktop ICO. The primary actions use a translucent gradient with separately rendered refracting rims and pointer highlights, instead of covering the glass with an opaque color. The light and dark appearances automatically follow the Windows app theme, without a theme selector. Changes in Windows appearance update the existing window without restarting a countdown or altering inputs. Earlier manual appearance preferences are no longer used. On narrow displays the plane scales uniformly; short displays scroll to keep actions reachable.
 
 - The effect samples only the app’s decorative background. It never captures the desktop, chats, or other windows.
 - Static layouts reuse the same rendered image. Turning off Windows animations also turns off pointer tracking.

@@ -65,7 +65,6 @@
     <Color x:Key="Color_D2DCE7">#D2DCE7</Color>
     <SolidColorBrush x:Key="Brush_DAE6FF" Color="#DAE6FF"/>
     <SolidColorBrush x:Key="Brush_21FFFFFF" Color="#21FFFFFF"/>
-    <SolidColorBrush x:Key="Brush_E5B6DCFC" Color="#E5B6DCFC"/>
     <SolidColorBrush x:Key="Brush_102634" Color="#102634"/>
     <SolidColorBrush x:Key="Brush_F0ECFF" Color="#F0ECFF"/>
     <SolidColorBrush x:Key="Brush_A8243A67" Color="#A8243A67"/>
@@ -115,8 +114,6 @@
     <SolidColorBrush x:Key="Brush_D41B3B74" Color="#D41B3B74"/>
     <SolidColorBrush x:Key="Brush_BFE3FF" Color="#BFE3FF"/>
     <SolidColorBrush x:Key="Brush_F0F5FF" Color="#F0F5FF"/>
-    <SolidColorBrush x:Key="Brush_781B3B74" Color="#781B3B74"/>
-    <SolidColorBrush x:Key="Brush_498CAEF0" Color="#498CAEF0"/>
     <Color x:Key="Color_C5253978">#C5253978</Color>
     <Color x:Key="Color_AE2B487C">#AE2B487C</Color>
     <Color x:Key="Color_752C639B">#752C639B</Color>
@@ -167,31 +164,6 @@
     <SolidColorBrush x:Key="StatusComplete" Color="{DynamicResource Color_96DCC1}"/>
     <SolidColorBrush x:Key="StatusStopped" Color="{DynamicResource Color_E2BF80}"/>
     <SolidColorBrush x:Key="StatusFinishDetail" Color="{DynamicResource Color_D2DCE7}"/>
-    <Style x:Key="ThemeChoice" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="{DynamicResource Brush_DAE6FF}"/>
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="Padding" Value="9,3"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Choice" Background="Transparent" CornerRadius="9" BorderThickness="1" BorderBrush="Transparent"
-                    Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Choice" Property="Background" Value="{DynamicResource Brush_21FFFFFF}"/></Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Choice" Property="Background" Value="{DynamicResource Brush_E5B6DCFC}"/>
-                <Setter Property="Foreground" Value="{DynamicResource Brush_102634}"/>
-              </Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Choice" Property="BorderBrush" Value="{DynamicResource Brush_F0ECFF}"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
     <!-- GlassSurface layers adapted from LiquidGlass.WPF. See src/liquid-glass.cs for the MIT notice. -->
     <Style x:Key="GlassSurface" TargetType="ContentControl">
       <Setter Property="IsHitTestVisible" Value="False"/>
@@ -488,29 +460,14 @@
           <TextBlock Text="Codex 定时发送" FontSize="22" FontWeight="SemiBold"/>
           <TextBlock Text="到点依次发送各聊天的最新草稿。" FontSize="12" Foreground="{DynamicResource Secondary}" Margin="0,4,0,0"/>
         </StackPanel>
-        <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
-          <Grid>
-            <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="{DynamicResource Brush_67C4E3FF}" Background="{DynamicResource Brush_D41B3B74}"/>
-            <StackPanel Orientation="Horizontal" Margin="8,8">
-              <Path Style="{StaticResource LineIcon}" Stroke="{DynamicResource Brush_BFE3FF}" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
-                    Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
-              <TextBlock x:Name="NowText" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Brush_F0F5FF}"/>
-            </StackPanel>
-          </Grid>
-          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,5,0,0">
-            <Border Background="{DynamicResource Brush_D41B3B74}" BorderBrush="{DynamicResource Brush_498CAEF0}" BorderThickness="1" CornerRadius="11" Padding="1">
-              <StackPanel Orientation="Horizontal">
-                <TextBlock Text="主题" FontSize="11" Foreground="{DynamicResource Secondary}" Margin="6,0,3,0" VerticalAlignment="Center"/>
-                <RadioButton x:Name="ThemeSystem" Content="系统" GroupName="Appearance" IsChecked="True" Style="{StaticResource ThemeChoice}"
-                             ToolTip="跟随 Windows 应用主题" AutomationProperties.Name="跟随系统主题"/>
-                <RadioButton x:Name="ThemeLight" Content="浅色" GroupName="Appearance" Style="{StaticResource ThemeChoice}"
-                             AutomationProperties.Name="浅色主题"/>
-                <RadioButton x:Name="ThemeDark" Content="深色" GroupName="Appearance" Style="{StaticResource ThemeChoice}"
-                             AutomationProperties.Name="深色主题"/>
-              </StackPanel>
-            </Border>
+        <Grid Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="9,0,0,0">
+          <ContentControl x:Name="Clock" Style="{StaticResource GlassSurface}" Tag="14" BorderBrush="{DynamicResource Brush_67C4E3FF}" Background="{DynamicResource Brush_D41B3B74}"/>
+          <StackPanel Orientation="Horizontal" Margin="8,8">
+            <Path Style="{StaticResource LineIcon}" Stroke="{DynamicResource Brush_BFE3FF}" StrokeThickness="1.25" VerticalAlignment="Center" Margin="0,0,8,0"
+                  Data="M 8,1 A 7,7 0 1 1 7.99,1 M 8,4 L 8,8 11,10"/>
+            <TextBlock x:Name="NowText" VerticalAlignment="Center" FontSize="12" Foreground="{DynamicResource Brush_F0F5FF}"/>
           </StackPanel>
-        </StackPanel>
+        </Grid>
       </Grid>
 
       <!-- A single status surface anchors the countdown, target and progress. -->
@@ -743,9 +700,6 @@
         if (-not $glass) { $window.FindName('Backdrop').Opacity = 0.35 }
         if ('CodexAutoSend.SenderTheme' -as [type]) {
             [CodexAutoSend.SenderTheme]::Attach($window, $glass)
-        } else {
-            # Static fallback: no fake, unusable theme controls when visual support is unavailable.
-            foreach ($choice in 'ThemeSystem','ThemeLight','ThemeDark') { $window.FindName($choice).IsEnabled = $false }
         }
         $today = Get-Date
         $defaults = Get-DefaultSchedule $today

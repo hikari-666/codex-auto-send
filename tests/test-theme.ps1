@@ -19,27 +19,24 @@ Add-Type -ReferencedAssemblies $refs -TypeDefinition $renderer.Groups['data'].Va
 $window = [Windows.Markup.XamlReader]::Parse($markup.Groups['data'].Value)
 $day = $window.FindName('DayBox'); $time = $window.FindName('TimeBox'); $countdown = $window.FindName('Countdown')
 $start = $window.FindName('StartButton'); $status = $window.FindName('StatusTitle'); $cancel = $window.FindName('CancelButton')
-Assert-True ($window.FindName('ThemeSystem').IsChecked) 'Default theme is not System'
-foreach($systemDark in @($false,$true)) {
-    Assert-True ([CodexAutoSend.SenderTheme]::ResolveDark('System',$systemDark) -eq $systemDark) 'System choice must follow OS'
-    Assert-True ([CodexAutoSend.SenderTheme]::ResolveDark('Invalid',$systemDark) -eq $systemDark) 'Invalid preference must fall back to System'
-    Assert-True ([CodexAutoSend.SenderTheme]::ResolveDark('Dark',$systemDark)) 'Dark override'
-    Assert-True (![CodexAutoSend.SenderTheme]::ResolveDark('Light',$systemDark)) 'Light override'
+# The selector is removed, not hidden or merely disabled. No persisted override may affect these visuals.
+foreach ($name in 'ThemeSystem','ThemeLight','ThemeDark') {
+    Assert-True ($null -eq $window.FindName($name)) "Removed control still exists: $name"
 }
-$dir = Join-Path ([IO.Path]::GetTempPath()) ('sender-theme-test-' + [guid]::NewGuid().ToString('N'))
-$p = Join-Path $dir 'ui-theme.txt'
-try {
-    Assert-True (([CodexAutoSend.SenderTheme]::LoadPreference($p)) -eq 'System') 'Missing file fallback'
-    foreach ($choice in 'Light','Dark','System','Invalid') {
-        [CodexAutoSend.SenderTheme]::SavePreference($p,$choice)
-        Assert-True (([CodexAutoSend.SenderTheme]::LoadPreference($p)) -eq [CodexAutoSend.SenderTheme]::NormalizePreference($choice)) 'Preference round trip'
-    }
-    [IO.File]::WriteAllText($p,'not-a-theme')
-    Assert-True (([CodexAutoSend.SenderTheme]::LoadPreference($p)) -eq 'System') 'Invalid file fallback'
-} finally {
-    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }
-    if (Test-Path -LiteralPath $dir) { [IO.Directory]::Delete($dir) }
-}
+Assert-True (!$markup.Groups['data'].Value.Contains('ThemeChoice')) 'Removed selector style still exists'
+Assert-True (!$renderer.Groups['data'].Value.Contains('ui-theme.txt')) 'Legacy manual appearance preference must be ignored'
+Assert-True (!$renderer.Groups['data'].Value.Contains('LoadPreference')) 'A stale manual preference reader remains'
+Assert-True (!$renderer.Groups['data'].Value.Contains('SavePreference')) 'A stale manual preference writer remains'
+Assert-True ([CodexAutoSend.SenderTheme]::IsSystemDark([int]0)) 'AppsUseLightTheme DWORD 0 is dark'
+Assert-True (![CodexAutoSend.SenderTheme]::IsSystemDark([int]1)) 'AppsUseLightTheme DWORD 1 is light'
+Assert-True (![CodexAutoSend.SenderTheme]::IsSystemDark($null)) 'Missing system setting defaults to light'
+Assert-True (![CodexAutoSend.SenderTheme]::IsSystemDark([int]2)) 'Unexpected DWORD defaults to light'
+Assert-True (![CodexAutoSend.SenderTheme]::IsSystemDark('0')) 'Malformed setting defaults to light'
+# Check that there is only the time badge beside the title, with no selector row.
+$clock = $window.FindName('Clock')
+$badge = $clock.Parent
+Assert-True ($badge -is [Windows.Controls.Grid]) 'Clock must be in a single-row badge'
+Assert-True ($badge.Children.Count -eq 2) 'Unexpected controls occupying the time badge'
 $day.Text='19'; $time.Text='09:37'; $day.IsEnabled=$false; $time.IsEnabled=$false
 $countdown.Text='03:12:07'; $start.Content='重新填写'; $status.Text='倒计时中'
 $controls = [Windows.Controls.Control[]]@('Clock','Hero','DayBox','TimeBox','Policy','StartButton','CancelButton' | ForEach-Object { $window.FindName($_) })
